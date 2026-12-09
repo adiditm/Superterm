@@ -17,6 +17,26 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
+      # build.rs embeds the icon and VERSIONINFO through rc.exe. That step
+      # silently did nothing on MSVC for a long time and shipped bare
+      # binaries, so assert it worked instead of finding out from a user.
+      # Both resources come from the same app.rc in one compile-and-link, so
+      # a present VERSIONINFO means the icon made it in too.
+      - name: Verify version info and icon are embedded
+        shell: pwsh
+        run: |
+          $exe = "target/${{ matrix.target }}/release/superterm.exe"
+          $want = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $got = (Get-Item $exe).VersionInfo.FileVersion
+          if (-not $got) {
+            Write-Error "$exe has no VERSIONINFO: rc.exe did not run, so it has no icon either"
+            exit 1
+          }
+          if ($got -ne "$want.0") {
+            Write-Error "$exe reports version $got, expected $want.0"
+            exit 1
+          }
+          Write-Host "ok: $exe embeds version $got"
       - uses: actions/upload-artifact@v4
         with:
           name: Superterm-Windows-${{ matrix.target }}

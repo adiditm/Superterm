@@ -1,8 +1,16 @@
-1 ICON "app.ico"
+// Resource script for the Windows build.
+//
+// @ICON@, @FILEVERSION@ and @VERSION@ are substituted by build.rs, which
+// renders this template into OUT_DIR before compiling it. The version comes
+// from CARGO_PKG_VERSION, so Explorer's Details tab always matches
+// Cargo.toml; do not hardcode one here, it only goes stale. @ICON@ is made
+// absolute so the rendered file resolves it from OUT_DIR.
+
+1 ICON "@ICON@"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION @FILEVERSION@
+PRODUCTVERSION @FILEVERSION@
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -10,11 +18,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Superterm"
       VALUE "FileDescription", "Superterm - Pure Native Rust SSH & Tunneling Vault"
-      VALUE "FileVersion", "1.0.0.0"
+      VALUE "FileVersion", "@VERSION@"
       VALUE "InternalName", "superterm"
       VALUE "OriginalFilename", "Superterm.exe"
       VALUE "ProductName", "Superterm"
-      VALUE "ProductVersion", "1.0.0.0"
+      VALUE "ProductVersion", "@VERSION@"
     END
   END
   BLOCK "VarFileInfo"
