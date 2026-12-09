@@ -19,6 +19,22 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// A dropped SSH session waiting to be retried.
+///
+/// Reconnects reuse the original `session_key`, so the tab and its scrollback
+/// survive the outage instead of being torn down and rebuilt.
+pub struct PendingReconnect {
+    pub host_id: String,
+    pub due_at: std::time::Instant,
+    pub attempt: u32,
+}
+
+/// Backoff for automatic reconnects: 3s, 6s, 12s, 24s, 48s, then every 60s.
+fn reconnect_backoff(attempt: u32) -> std::time::Duration {
+    let secs = 3u64.saturating_mul(1u64 << attempt.min(4));
+    std::time::Duration::from_secs(secs.min(60))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarTab {
     Hosts,
@@ -603,6 +619,8 @@ pub struct SupertermNativeApp {
     pub connecting_sessions: HashSet<String>,
     pub host_tunnel_sessions: HashMap<String, Arc<ActiveSshSession>>, // keyed by host_id!
     pub active_tunnels: HashMap<String, TunnelRuntimeHandle>,
+    /// Transport drops queued for an automatic retry, keyed by session_key.
+    pub pending_reconnects: HashMap<String, PendingReconnect>,
     pub terminals: HashMap<String, TerminalEmulator>,
     pub next_tab_seq: usize,
 
@@ -784,6 +802,7 @@ impl SupertermNativeApp {
             connecting_sessions: HashSet::new(),
             host_tunnel_sessions: HashMap::new(),
             active_tunnels: HashMap::new(),
+            pending_reconnects: HashMap::new(),
             terminals,
             next_tab_seq: 2,
             tx_shell_events,
@@ -1260,6 +1279,7 @@ impl SupertermNativeApp {
             match removed.kind {
                 TabKind::Ssh { session_key, host_id } => {
                     self.connecting_sessions.remove(&session_key);
+                    self.pending_reconnects.remove(&session_key);
                     if let Some(sess) = self.active_sessions.remove(&session_key) {
                         sess.disconnect();
                     }
@@ -1402,6 +1422,7 @@ impl SupertermNativeApp {
         };
 
         self.connecting_sessions.insert(session_key.clone());
+        let keepalive_secs = profile.keepalive_secs;
         let (init_cols, init_rows) = (
             self.last_terminal_size.0.max(20) as u32,
             self.last_terminal_size.1.max(8) as u32,
@@ -1427,9 +1448,93 @@ impl SupertermNativeApp {
             profile.passphrase.filter(|s| !s.is_empty()),
             init_cols,
             init_rows,
+            keepalive_secs,
             self.tx_events.clone(),
             ctx.clone(),
         );
+    }
+
+    /// Re-dial a host on its existing `session_key`, so the tab, its terminal
+    /// emulator and its scrollback are preserved across the outage.
+    fn respawn_ssh_session(&mut self, ctx: &egui::Context, session_key: &str, host_id: &str) {
+        let profile = match self.vault.profiles.iter().find(|p| p.id == host_id) {
+            Some(p) => p.clone(),
+            None => return,
+        };
+
+        let effective_password = profile.password.as_ref().filter(|s| !s.is_empty()).cloned();
+        if profile.auth_type == "password" && effective_password.is_none() {
+            self.push_log(
+                session_key,
+                "[!] Auto-reconnect needs a saved password for this host; reconnect manually."
+                    .to_string(),
+            );
+            self.pending_reconnects.remove(session_key);
+            return;
+        }
+
+        self.connecting_sessions.insert(session_key.to_string());
+        let (init_cols, init_rows) = (
+            self.last_terminal_size.0.max(20) as u32,
+            self.last_terminal_size.1.max(8) as u32,
+        );
+
+        spawn_live_ssh_connection(
+            &self.rt,
+            session_key.to_string(),
+            profile.id,
+            profile.host,
+            profile.port,
+            profile.username,
+            profile.auth_type,
+            effective_password,
+            profile.key_path,
+            profile.passphrase.filter(|s| !s.is_empty()),
+            init_cols,
+            init_rows,
+            profile.keepalive_secs,
+            self.tx_events.clone(),
+            ctx.clone(),
+        );
+    }
+
+    /// Fire any reconnect whose backoff has elapsed. Called once per frame.
+    fn process_pending_reconnects(&mut self, ctx: &egui::Context) {
+        if self.pending_reconnects.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+
+        let due: Vec<(String, String)> = self
+            .pending_reconnects
+            .iter()
+            .filter(|(_, p)| p.due_at <= now)
+            .map(|(k, p)| (k.clone(), p.host_id.clone()))
+            .collect();
+
+        for (session_key, host_id) in due {
+            // The user may have closed the tab while we were waiting.
+            let tab_open = self.open_tabs.iter().any(|t| t.id == session_key);
+            if !tab_open || self.active_sessions.contains_key(&session_key) {
+                self.pending_reconnects.remove(&session_key);
+                continue;
+            }
+            if let Some(p) = self.pending_reconnects.get(&session_key) {
+                let attempt = p.attempt;
+                self.push_log(
+                    &session_key,
+                    format!("[*] Auto-reconnect attempt #{}...", attempt + 1),
+                );
+            }
+            self.respawn_ssh_session(ctx, &session_key, &host_id);
+        }
+
+        // Keep repainting while anything is still queued, otherwise egui may
+        // idle past the deadline and the retry never fires.
+        if let Some(next) = self.pending_reconnects.values().map(|p| p.due_at).min() {
+            let wait = next.saturating_duration_since(std::time::Instant::now());
+            ctx.request_repaint_after(wait.min(std::time::Duration::from_secs(1)));
+        }
     }
 
     fn disconnect_session(&mut self, session_key: &str) {
@@ -1450,6 +1555,10 @@ impl SupertermNativeApp {
                     session,
                 } => {
                     self.connecting_sessions.remove(&session_key);
+                    let was_retry = self.pending_reconnects.remove(&session_key).is_some();
+                    if was_retry {
+                        self.push_log(&session_key, "[+] Reconnected.".to_string());
+                    }
                     let (cols, rows) = self.last_terminal_size;
                     session.send_resize(cols as u32, rows as u32);
                     self.active_sessions.insert(session_key.clone(), session.clone());
@@ -1498,19 +1607,74 @@ impl SupertermNativeApp {
                 SshEvent::Error { session_key, message } => {
                     self.connecting_sessions.remove(&session_key);
                     self.push_log(&session_key, format!("[!] ERROR: {}", message));
+                    // A failed retry never reaches Disconnected, so re-arm here
+                    // or the reconnect loop would stop after one attempt.
+                    if let Some(p) = self.pending_reconnects.get_mut(&session_key) {
+                        p.attempt = p.attempt.saturating_add(1);
+                        let delay = reconnect_backoff(p.attempt);
+                        p.due_at = std::time::Instant::now() + delay;
+                        let secs = delay.as_secs();
+                        self.push_log(&session_key, format!("[*] Retrying in {}s...", secs));
+                        ctx.request_repaint_after(delay);
+                    }
                 }
                 SshEvent::Disconnected {
                     session_key,
                     host_id,
                     reason,
+                    transport_lost,
                 } => {
                     self.connecting_sessions.remove(&session_key);
                     self.active_sessions.remove(&session_key);
                     self.stop_tunnels_for_host_if_last(&host_id);
                     self.push_log(&session_key, format!("[!] Disconnected: {}", reason));
-                    if reason == "Remote shell closed" || reason == "Disconnected by user" {
+
+                    if !transport_lost {
+                        // A clean exit: the remote shell ended or the user asked
+                        // to disconnect. Nothing to retry.
+                        self.pending_reconnects.remove(&session_key);
                         self.close_tab(&session_key);
+                        continue;
                     }
+
+                    // The transport died under us. Keep the tab and its
+                    // scrollback, then retry if the host opted in.
+                    let auto = self
+                        .vault
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == host_id)
+                        .map(|p| p.auto_reconnect)
+                        .unwrap_or(false);
+
+                    if !auto {
+                        self.push_log(
+                            &session_key,
+                            "[*] Auto-reconnect is off for this host; press Connect to retry."
+                                .to_string(),
+                        );
+                        continue;
+                    }
+
+                    let attempt = self
+                        .pending_reconnects
+                        .get(&session_key)
+                        .map(|p| p.attempt + 1)
+                        .unwrap_or(0);
+                    let delay = reconnect_backoff(attempt);
+                    self.push_log(
+                        &session_key,
+                        format!("[*] Reconnecting in {}s...", delay.as_secs()),
+                    );
+                    self.pending_reconnects.insert(
+                        session_key.clone(),
+                        PendingReconnect {
+                            host_id: host_id.clone(),
+                            due_at: std::time::Instant::now() + delay,
+                            attempt,
+                        },
+                    );
+                    ctx.request_repaint_after(delay);
                 }
                 SshEvent::HostKeyPrompt {
                     session_key,
@@ -1597,6 +1761,7 @@ impl eframe::App for SupertermNativeApp {
 
         // Drain live SSH and Tool events from Tokio runtime
         self.process_ssh_events(ctx);
+        self.process_pending_reconnects(ctx);
         self.process_shell_events();
         self.tools_state.process_events();
 

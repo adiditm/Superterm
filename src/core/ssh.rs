@@ -26,6 +26,10 @@ pub enum SshEvent {
         session_key: String,
         host_id: String,
         reason: String,
+        /// True when the SSH transport died under us (timeout, network drop,
+        /// server restart) rather than the user or the remote shell closing
+        /// cleanly. Only these are worth auto-reconnecting.
+        transport_lost: bool,
     },
     HostKeyPrompt {
         session_key: String,
@@ -54,7 +58,10 @@ pub struct ActiveSshSession {
     pub host_id: String,
     pub tx_input: mpsc::Sender<Vec<u8>>,
     pub tx_resize: mpsc::Sender<(u32, u32)>,
-    pub ssh_handle: Arc<tokio::sync::Mutex<client::Handle<SshClientHandler>>>,
+    /// RwLock, not Mutex: `channel_open_direct_tcpip` and `cancel_tcpip_forward`
+    /// only need `&self`, so many tunnel connections can open channels in
+    /// parallel under `read()`. Only `tcpip_forward` needs `&mut self`.
+    pub ssh_handle: Arc<tokio::sync::RwLock<client::Handle<SshClientHandler>>>,
     pub remote_forwards: Arc<Mutex<HashMap<u32, (String, u16, tokio::sync::watch::Receiver<bool>)>>>,
     pub task_abort: tokio::sync::watch::Sender<bool>,
 }
@@ -192,6 +199,8 @@ pub fn spawn_live_ssh_connection(
     passphrase: Option<String>,
     initial_cols: u32,
     initial_rows: u32,
+    // Seconds between SSH-level keep-alive probes; 0 disables them.
+    keepalive_secs: u32,
     tx_events: mpsc::UnboundedSender<SshEvent>,
     egui_ctx: eframe::egui::Context,
 ) {
@@ -201,9 +210,21 @@ pub fn spawn_live_ssh_connection(
             egui_ctx.request_repaint();
         };
 
+        // `inactivity_timeout` is deliberately left at None. russh only resets
+        // that timer on a loop iteration where it did NOT just send a keepalive
+        // (client/mod.rs: `if !sent_keepalive { ... reset }`), so an idle
+        // session talking to a server that stays silent on
+        // `keepalive@openssh.com` global requests is killed outright once the
+        // timer expires. OpenSSH's own client has no such timer; liveness is
+        // detected by `keepalive_max` unanswered probes instead.
         let config = Arc::new(client::Config {
-            inactivity_timeout: Some(std::time::Duration::from_secs(3600)),
-            keepalive_interval: Some(std::time::Duration::from_secs(20)),
+            inactivity_timeout: None,
+            keepalive_interval: if keepalive_secs == 0 {
+                None
+            } else {
+                Some(std::time::Duration::from_secs(keepalive_secs as u64))
+            },
+            keepalive_max: 3,
             ..Default::default()
         });
 
@@ -336,7 +357,7 @@ pub fn spawn_live_ssh_connection(
         let (tx_resize, mut rx_resize) = mpsc::channel::<(u32, u32)>(32);
         let (abort_tx, mut abort_rx) = tokio::sync::watch::channel(false);
 
-        let ssh_handle = Arc::new(tokio::sync::Mutex::new(session));
+        let ssh_handle = Arc::new(tokio::sync::RwLock::new(session));
         let active_session = Arc::new(ActiveSshSession {
             session_key: session_key.clone(),
             host_id: host_id.clone(),
@@ -364,6 +385,7 @@ pub fn spawn_live_ssh_connection(
                             session_key: session_key.clone(),
                             host_id: host_id.clone(),
                             reason: "Disconnected by user".to_string(),
+                            transport_lost: false,
                         });
                         break;
                     }
@@ -377,6 +399,7 @@ pub fn spawn_live_ssh_connection(
                             session_key: session_key.clone(),
                             host_id: host_id.clone(),
                             reason: "SSH write stream closed".to_string(),
+                            transport_lost: true,
                         });
                         break;
                     }
@@ -395,11 +418,26 @@ pub fn spawn_live_ssh_connection(
                                 bytes: data.to_vec(),
                             });
                         }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => {
+                            // Clean shutdown: the remote shell exited.
                             emit(SshEvent::Disconnected {
                                 session_key: session_key.clone(),
                                 host_id: host_id.clone(),
                                 reason: "Remote shell closed".to_string(),
+                                transport_lost: false,
+                            });
+                            break;
+                        }
+                        None => {
+                            // The russh session task ended, so every channel
+                            // sender was dropped: keepalive timeout, I/O error,
+                            // or the peer vanished. Not a clean exit; the tab
+                            // must survive so its scrollback is not lost.
+                            emit(SshEvent::Disconnected {
+                                session_key: session_key.clone(),
+                                host_id: host_id.clone(),
+                                reason: "Connection lost (SSH transport closed)".to_string(),
+                                transport_lost: true,
                             });
                             break;
                         }

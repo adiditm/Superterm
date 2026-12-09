@@ -7,6 +7,36 @@ use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+/// Hard ceiling on how long a single `channel_open_direct_tcpip` may take.
+///
+/// russh's `wait_channel_confirmation` awaits the server's reply with no
+/// timeout of its own and only gives up when the session task has fully died.
+/// On a half-open TCP connection (NAT dropped the flow, peer rebooted, laptop
+/// slept) that task is still alive waiting on a read, so the await never
+/// returns. Without this bound the lock below would be held forever and every
+/// later connection through the tunnel would queue behind it until the app was
+/// restarted.
+const CHANNEL_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Cloneable log sink, so each spawned per-connection task can report its own
+/// failures instead of dropping the socket silently.
+#[derive(Clone)]
+struct TunnelLogger {
+    host_id: String,
+    tx_events: mpsc::UnboundedSender<SshEvent>,
+    egui_ctx: eframe::egui::Context,
+}
+
+impl TunnelLogger {
+    fn log(&self, message: String) {
+        let _ = self.tx_events.send(SshEvent::TunnelLog {
+            host_id: self.host_id.clone(),
+            message,
+        });
+        self.egui_ctx.request_repaint();
+    }
+}
+
 pub struct TunnelRuntimeHandle {
     #[allow(dead_code)]
     pub tunnel_id: String,
@@ -38,14 +68,14 @@ pub fn spawn_tunnel(
     let host_id = session.host_id.clone();
     let counter_clone = bytes_counter.clone();
 
+    let logger = TunnelLogger {
+        host_id,
+        tx_events,
+        egui_ctx,
+    };
+
     rt.spawn(async move {
-        let emit_log = |msg: String| {
-            let _ = tx_events.send(SshEvent::TunnelLog {
-                host_id: host_id.clone(),
-                message: msg,
-            });
-            egui_ctx.request_repaint();
-        };
+        let emit_log = |msg: String| logger.log(msg);
 
         match config.tunnel_type.as_str() {
             "local" => {
@@ -79,30 +109,53 @@ pub fn spawn_tunnel(
                                 let r_host = remote_host.clone();
                                 let bytes_cnt = counter_clone.clone();
                                 let mut child_abort = abort_rx.clone();
+                                let child_logger = logger.clone();
+                                let bind_for_log = bind_addr.clone();
                                 tokio::spawn(async move {
+                                    let child_log = |m: String| child_logger.log(m);
                                     if *child_abort.borrow() {
                                         let _ = local_stream.shutdown().await;
                                         return;
                                     }
+                                    // read(), not write(): channel_open_direct_tcpip takes
+                                    // &self, so several connections can open channels at once.
                                     let channel_res = {
-                                        let guard = sess.ssh_handle.lock().await;
-                                        guard.channel_open_direct_tcpip(r_host, remote_port, "127.0.0.1", 0).await
+                                        let guard = sess.ssh_handle.read().await;
+                                        tokio::time::timeout(
+                                            CHANNEL_OPEN_TIMEOUT,
+                                            guard.channel_open_direct_tcpip(r_host.clone(), remote_port, "127.0.0.1", 0),
+                                        )
+                                        .await
                                     };
-                                    if let Ok(channel) = channel_res {
-                                        let mut ssh_stream = channel.into_stream();
-                                        tokio::select! {
-                                            _ = child_abort.changed() => {
-                                                let _ = local_stream.shutdown().await;
-                                                let _ = ssh_stream.shutdown().await;
-                                            }
-                                            res = copy_bidirectional(&mut local_stream, &mut ssh_stream) => {
-                                                if let Ok((tx, rx)) = res {
-                                                    bytes_cnt.fetch_add(tx + rx, Ordering::Relaxed);
+                                    match channel_res {
+                                        Ok(Ok(channel)) => {
+                                            let mut ssh_stream = channel.into_stream();
+                                            tokio::select! {
+                                                _ = child_abort.changed() => {
+                                                    let _ = local_stream.shutdown().await;
+                                                    let _ = ssh_stream.shutdown().await;
+                                                }
+                                                res = copy_bidirectional(&mut local_stream, &mut ssh_stream) => {
+                                                    if let Ok((tx, rx)) = res {
+                                                        bytes_cnt.fetch_add(tx + rx, Ordering::Relaxed);
+                                                    }
                                                 }
                                             }
                                         }
-                                    } else {
-                                        let _ = local_stream.shutdown().await;
+                                        Ok(Err(e)) => {
+                                            child_log(format!(
+                                                "[!] Tunnel {}: server refused channel to {}:{} ({:?})",
+                                                bind_for_log, r_host, remote_port, e
+                                            ));
+                                            let _ = local_stream.shutdown().await;
+                                        }
+                                        Err(_) => {
+                                            child_log(format!(
+                                                "[!] Tunnel {}: timed out after {}s opening channel to {}:{} \u{2014} SSH session looks dead",
+                                                bind_for_log, CHANNEL_OPEN_TIMEOUT.as_secs(), r_host, remote_port
+                                            ));
+                                            let _ = local_stream.shutdown().await;
+                                        }
                                     }
                                 });
                             }
@@ -134,12 +187,20 @@ pub fn spawn_tunnel(
                                 let sess = session.clone();
                                 let bytes_cnt = counter_clone.clone();
                                 let mut child_abort = abort_rx.clone();
+                                let child_logger = logger.clone();
                                 tokio::spawn(async move {
                                     if *child_abort.borrow() {
                                         let _ = socket.shutdown().await;
                                         return;
                                     }
-                                    let _ = handle_socks5_client(&mut socket, sess, bytes_cnt, &mut child_abort).await;
+                                    let _ = handle_socks5_client(
+                                        &mut socket,
+                                        sess,
+                                        bytes_cnt,
+                                        &mut child_abort,
+                                        &child_logger,
+                                    )
+                                    .await;
                                     let _ = socket.shutdown().await;
                                 });
                             }
@@ -158,9 +219,18 @@ pub fn spawn_tunnel(
                     map.insert(bind_port, (remote_host.clone(), remote_port, abort_rx.clone()));
                 }
 
+                // write(): tcpip_forward is the one call here that needs &mut self.
                 let fwd_res = {
-                    let mut guard = session.ssh_handle.lock().await;
-                    guard.tcpip_forward(bind_host.clone(), bind_port).await
+                    let mut guard = session.ssh_handle.write().await;
+                    match tokio::time::timeout(
+                        CHANNEL_OPEN_TIMEOUT,
+                        guard.tcpip_forward(bind_host.clone(), bind_port),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => Err(russh::Error::Disconnect),
+                    }
                 };
 
                 match fwd_res {
@@ -172,14 +242,21 @@ pub fn spawn_tunnel(
                     }
                     Err(e) => {
                         emit_log(format!("[!] Failed to start Remote Forward {}:{}: {:?}", bind_host, bind_port, e));
+                        // Drop the routing entry again, or a later forward on the
+                        // same port would be handed this dead tunnel's target.
+                        session.remote_forwards.lock().remove(&bind_port);
                         return;
                     }
                 }
 
                 let _ = abort_rx.changed().await;
                 {
-                    let guard = session.ssh_handle.lock().await;
-                    let _ = guard.cancel_tcpip_forward(bind_host.clone(), bind_port).await;
+                    let guard = session.ssh_handle.read().await;
+                    let _ = tokio::time::timeout(
+                        CHANNEL_OPEN_TIMEOUT,
+                        guard.cancel_tcpip_forward(bind_host.clone(), bind_port),
+                    )
+                    .await;
                 }
                 {
                     let mut map = session.remote_forwards.lock();
@@ -203,7 +280,9 @@ async fn handle_socks5_client(
     session: Arc<ActiveSshSession>,
     bytes_cnt: Arc<AtomicU64>,
     child_abort: &mut tokio::sync::watch::Receiver<bool>,
+    logger: &TunnelLogger,
 ) -> anyhow::Result<()> {
+    let log = |m: String| logger.log(m);
     // 1. Greeting: VER, NMETHODS, METHODS
     let mut header = [0u8; 2];
     socket.read_exact(&mut header).await?;
@@ -249,14 +328,16 @@ async fn handle_socks5_client(
 
     // 3. Open SSH direct-tcpip channel to target
     let channel_res = {
-        let guard = session.ssh_handle.lock().await;
-        guard
-            .channel_open_direct_tcpip(target_host, target_port, "127.0.0.1", 0)
-            .await
+        let guard = session.ssh_handle.read().await;
+        tokio::time::timeout(
+            CHANNEL_OPEN_TIMEOUT,
+            guard.channel_open_direct_tcpip(target_host.clone(), target_port, "127.0.0.1", 0),
+        )
+        .await
     };
 
     match channel_res {
-        Ok(channel) => {
+        Ok(Ok(channel)) => {
             socket.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
             let mut ssh_stream = channel.into_stream();
             tokio::select! {
@@ -271,8 +352,23 @@ async fn handle_socks5_client(
                 }
             }
         }
-        Err(_) => {
+        Ok(Err(e)) => {
+            log(format!(
+                "[!] SOCKS5: server refused channel to {}:{} ({:?})",
+                target_host, target_port, e
+            ));
+            // 0x05 = connection refused by destination host
             let _ = socket.write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+        }
+        Err(_) => {
+            log(format!(
+                "[!] SOCKS5: timed out after {}s opening channel to {}:{} \u{2014} SSH session looks dead",
+                CHANNEL_OPEN_TIMEOUT.as_secs(),
+                target_host,
+                target_port
+            ));
+            // 0x04 = host unreachable
+            let _ = socket.write_all(&[0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
         }
     }
     Ok(())
