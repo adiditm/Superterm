@@ -1,7 +1,7 @@
-# Superterm v0.1.2 release binaries
+# Superterm v0.1.3 release binaries
 
-Built from commit `4457198` (`main`) on **2026-11-21 10:01 WIB** by the
-multi-arch CI workflow: <https://github.com/adiditm/Superterm/actions/runs/44858624348>
+Built from commit `85bb9e7` (`main`) on **2026-12-09 12:57 WIB** by the
+multi-arch CI workflow: <https://github.com/adiditm/Superterm/actions/runs/48239390735>
 
 Every binary was produced with `cargo build --release` (`opt-level = "z"`,
 LTO, `strip`, `panic = "abort"`) on a native runner for its platform.
@@ -15,7 +15,7 @@ LTO, `strip`, `panic = "abort"`) on a native runner for its platform.
 | macOS | Intel x86_64 | `macos-x86_64/Superterm.app` | 5.1 MB |
 | macOS | Apple Silicon arm64 | `macos-arm64/Superterm.app` | 4.4 MB |
 
-`v0.1.2` is a rebuild of the same source as `v0.1.1`; no behaviour change.
+`v0.1.3` fixes SSH tunnels freezing and dropping when idle (`3fe47b4`).
 Features since `v0.1.0`:
 
 - Sync: native **Browse Folder** and **File** dialogs for the export/import
