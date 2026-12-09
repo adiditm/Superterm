@@ -56,14 +56,18 @@ jobs:
       - name: Package macOS .app bundle
         run: |
           VERSION=$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)
-          mkdir -p Superterm.app/Contents/MacOS
+          mkdir -p Superterm.app/Contents/MacOS Superterm.app/Contents/Resources
           cp target/${{ matrix.target }}/release/superterm Superterm.app/Contents/MacOS/Superterm
+          # Build the .icns from the checked-in iconset with Apple's own tool,
+          # rather than committing a hand-rolled binary nobody can diff.
+          iconutil -c icns macos/Superterm.iconset -o Superterm.app/Contents/Resources/Superterm.icns
           cat << EOF > Superterm.app/Contents/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
             <key>CFBundleExecutable</key><string>Superterm</string>
+            <key>CFBundleIconFile</key><string>Superterm</string>
             <key>CFBundleIdentifier</key><string>com.superterm.app</string>
             <key>CFBundleName</key><string>Superterm</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -74,10 +78,24 @@ jobs:
           </plist>
           EOF
           chmod 755 Superterm.app Superterm.app/Contents Superterm.app/Contents/MacOS Superterm.app/Contents/MacOS/Superterm
-          chmod 644 Superterm.app/Contents/Info.plist
+          chmod 644 Superterm.app/Contents/Info.plist Superterm.app/Contents/Resources/Superterm.icns
+          chmod 755 Superterm.app/Contents/Resources
+          # codesign runs last: it seals whatever is in the bundle, so the icon
+          # has to be in place by now or the signature will not cover it.
           codesign --force --deep --sign - Superterm.app
           codesign --verify --deep --strict --verbose=2 Superterm.app
           ditto -c -k --keepParent Superterm.app Superterm-macOS-${{ matrix.target }}.zip
+      # The bundle shipped without any icon for a long time because nothing
+      # checked. Assert the file exists and that Info.plist actually points at
+      # it, since either half alone leaves Finder showing the generic icon.
+      - name: Verify the bundle carries its icon
+        run: |
+          name=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" Superterm.app/Contents/Info.plist)
+          if [ ! -f "Superterm.app/Contents/Resources/$name.icns" ]; then
+            echo "Info.plist names '$name' but Contents/Resources/$name.icns is missing"
+            exit 1
+          fi
+          echo "ok: bundle icon $name.icns ($(wc -c < "Superterm.app/Contents/Resources/$name.icns") bytes)"
       - uses: actions/upload-artifact@v4
         with:
           name: Superterm-macOS-${{ matrix.target }}
