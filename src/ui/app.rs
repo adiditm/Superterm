@@ -29,6 +29,10 @@ pub struct PendingReconnect {
     pub attempt: u32,
 }
 
+/// Maximum number of automatic reconnect attempts before giving up so a
+/// persistently unreachable target cannot trigger fail2ban or flood logs.
+const MAX_RECONNECT_ATTEMPTS: u32 = 10;
+
 /// Backoff for automatic reconnects: 3s, 6s, 12s, 24s, 48s, then every 60s.
 fn reconnect_backoff(attempt: u32) -> std::time::Duration {
     let secs = 3u64.saturating_mul(1u64 << attempt.min(4));
@@ -1421,6 +1425,7 @@ impl SupertermNativeApp {
             self.open_or_focus_ssh_tab(&profile.id)
         };
 
+        self.pending_reconnects.remove(&session_key);
         self.connecting_sessions.insert(session_key.clone());
         let keepalive_secs = profile.keepalive_secs;
         let (init_cols, init_rows) = (
@@ -1611,11 +1616,22 @@ impl SupertermNativeApp {
                     // or the reconnect loop would stop after one attempt.
                     if let Some(p) = self.pending_reconnects.get_mut(&session_key) {
                         p.attempt = p.attempt.saturating_add(1);
-                        let delay = reconnect_backoff(p.attempt);
-                        p.due_at = std::time::Instant::now() + delay;
-                        let secs = delay.as_secs();
-                        self.push_log(&session_key, format!("[*] Retrying in {}s...", secs));
-                        ctx.request_repaint_after(delay);
+                        if p.attempt >= MAX_RECONNECT_ATTEMPTS {
+                            self.pending_reconnects.remove(&session_key);
+                            self.push_log(
+                                &session_key,
+                                format!(
+                                    "[!] Auto-reconnect stopped after {} failed attempts; press Connect to retry manually.",
+                                    MAX_RECONNECT_ATTEMPTS
+                                ),
+                            );
+                        } else {
+                            let delay = reconnect_backoff(p.attempt);
+                            p.due_at = std::time::Instant::now() + delay;
+                            let secs = delay.as_secs();
+                            self.push_log(&session_key, format!("[*] Retrying in {}s...", secs));
+                            ctx.request_repaint_after(delay);
+                        }
                     }
                 }
                 SshEvent::Disconnected {

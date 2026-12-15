@@ -1,8 +1,11 @@
 use crate::core::ssh::{ActiveSshSession, SshEvent};
 use crate::core::vault::TunnelConfig;
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -16,7 +19,16 @@ use tokio::sync::mpsc;
 /// returns. Without this bound the lock below would be held forever and every
 /// later connection through the tunnel would queue behind it until the app was
 /// restarted.
-const CHANNEL_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Cooldown window for identical per-connection tunnel error messages so a
+/// retrying client cannot flood the host's terminal scrollback while idle.
+const TUNNEL_ERR_THROTTLE: Duration = Duration::from_secs(60);
+
+struct TunnelLogEntry {
+    last_logged: Instant,
+    suppressed: u64,
+}
 
 /// Cloneable log sink, so each spawned per-connection task can report its own
 /// failures instead of dropping the socket silently.
@@ -25,15 +37,71 @@ struct TunnelLogger {
     host_id: String,
     tx_events: mpsc::UnboundedSender<SshEvent>,
     egui_ctx: eframe::egui::Context,
+    throttle: Arc<Mutex<HashMap<String, TunnelLogEntry>>>,
 }
 
 impl TunnelLogger {
+    fn new(
+        host_id: String,
+        tx_events: mpsc::UnboundedSender<SshEvent>,
+        egui_ctx: eframe::egui::Context,
+    ) -> Self {
+        Self {
+            host_id,
+            tx_events,
+            egui_ctx,
+            throttle: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
     fn log(&self, message: String) {
         let _ = self.tx_events.send(SshEvent::TunnelLog {
             host_id: self.host_id.clone(),
             message,
         });
         self.egui_ctx.request_repaint();
+    }
+
+    /// Emit at most once per `TUNNEL_ERR_THROTTLE` for an identical `key`,
+    /// folding any suppressed repeats into the next message once the window elapses.
+    fn log_throttled(&self, key: String, message: String) {
+        let now = Instant::now();
+        let emit_msg = {
+            let mut map = self.throttle.lock();
+            if map.len() > 64 {
+                map.retain(|_, v| now.duration_since(v.last_logged) < TUNNEL_ERR_THROTTLE * 5);
+            }
+            match map.get_mut(&key) {
+                Some(entry) if now.duration_since(entry.last_logged) < TUNNEL_ERR_THROTTLE => {
+                    entry.suppressed = entry.suppressed.saturating_add(1);
+                    None
+                }
+                Some(entry) => {
+                    let suppressed = entry.suppressed;
+                    entry.last_logged = now;
+                    entry.suppressed = 0;
+                    if suppressed > 0 {
+                        Some(format!("{} (repeated {} more times)", message, suppressed))
+                    } else {
+                        Some(message)
+                    }
+                }
+                None => {
+                    map.insert(
+                        key,
+                        TunnelLogEntry {
+                            last_logged: now,
+                            suppressed: 0,
+                        },
+                    );
+                    Some(message)
+                }
+            }
+        };
+
+        if let Some(msg) = emit_msg {
+            self.log(msg);
+        }
     }
 }
 
@@ -68,11 +136,7 @@ pub fn spawn_tunnel(
     let host_id = session.host_id.clone();
     let counter_clone = bytes_counter.clone();
 
-    let logger = TunnelLogger {
-        host_id,
-        tx_events,
-        egui_ctx,
-    };
+    let logger = TunnelLogger::new(host_id, tx_events, egui_ctx);
 
     rt.spawn(async move {
         let emit_log = |msg: String| logger.log(msg);
@@ -112,7 +176,7 @@ pub fn spawn_tunnel(
                                 let child_logger = logger.clone();
                                 let bind_for_log = bind_addr.clone();
                                 tokio::spawn(async move {
-                                    let child_log = |m: String| child_logger.log(m);
+                                    let child_log = |key: String, m: String| child_logger.log_throttled(key, m);
                                     if *child_abort.borrow() {
                                         let _ = local_stream.shutdown().await;
                                         return;
@@ -143,17 +207,19 @@ pub fn spawn_tunnel(
                                             }
                                         }
                                         Ok(Err(e)) => {
-                                            child_log(format!(
+                                            let msg = format!(
                                                 "[!] Tunnel {}: server refused channel to {}:{} ({:?})",
                                                 bind_for_log, r_host, remote_port, e
-                                            ));
+                                            );
+                                            child_log(msg.clone(), msg);
                                             let _ = local_stream.shutdown().await;
                                         }
                                         Err(_) => {
-                                            child_log(format!(
+                                            let msg = format!(
                                                 "[!] Tunnel {}: timed out after {}s opening channel to {}:{} \u{2014} SSH session looks dead",
                                                 bind_for_log, CHANNEL_OPEN_TIMEOUT.as_secs(), r_host, remote_port
-                                            ));
+                                            );
+                                            child_log(msg.clone(), msg);
                                             let _ = local_stream.shutdown().await;
                                         }
                                     }
@@ -282,7 +348,7 @@ async fn handle_socks5_client(
     child_abort: &mut tokio::sync::watch::Receiver<bool>,
     logger: &TunnelLogger,
 ) -> anyhow::Result<()> {
-    let log = |m: String| logger.log(m);
+    let log = |key: String, m: String| logger.log_throttled(key, m);
     // 1. Greeting: VER, NMETHODS, METHODS
     let mut header = [0u8; 2];
     socket.read_exact(&mut header).await?;
@@ -353,20 +419,22 @@ async fn handle_socks5_client(
             }
         }
         Ok(Err(e)) => {
-            log(format!(
+            let msg = format!(
                 "[!] SOCKS5: server refused channel to {}:{} ({:?})",
                 target_host, target_port, e
-            ));
+            );
+            log(msg.clone(), msg);
             // 0x05 = connection refused by destination host
             let _ = socket.write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
         }
         Err(_) => {
-            log(format!(
+            let msg = format!(
                 "[!] SOCKS5: timed out after {}s opening channel to {}:{} \u{2014} SSH session looks dead",
                 CHANNEL_OPEN_TIMEOUT.as_secs(),
                 target_host,
                 target_port
-            ));
+            );
+            log(msg.clone(), msg);
             // 0x04 = host unreachable
             let _ = socket.write_all(&[0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
         }
