@@ -3,7 +3,7 @@ use crate::core::localshell::{
 };
 use crate::core::ssh::{spawn_live_ssh_connection, ActiveSshSession, SshEvent};
 use crate::core::tools::{spawn_network_interfaces, ActiveTool};
-use crate::core::tunnel::{spawn_tunnel, TunnelRuntimeHandle};
+use crate::core::tunnel::{spawn_tunnel, TunnelRuntimeHandle, TunnelState};
 use crate::core::vault::{
     export_encrypted_stvault, get_vault_path, import_encrypted_stvault, load_vault, save_vault,
     AppVault, HostProfile, NoteEntry, SqlConfig, TunnelConfig,
@@ -1264,6 +1264,40 @@ impl SupertermNativeApp {
         }
     }
 
+    /// Drop tunnels that never came up.
+    ///
+    /// `spawn_tunnel` hands back a handle before its listener is bound, so a
+    /// tunnel whose port was already taken still lands in `active_tunnels` and
+    /// is drawn as live. Take those back out once the task reports the bind
+    /// failed, and clear the `is_active` flag so the next connect does not
+    /// auto-start a tunnel the user never switched on.
+    fn reap_failed_tunnels(&mut self) {
+        let failed: Vec<String> = self
+            .active_tunnels
+            .iter()
+            .filter(|(_, h)| h.state() == TunnelState::Failed)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        for id in &failed {
+            self.active_tunnels.remove(id);
+        }
+        let mut touched = false;
+        for profile in self.vault.profiles.iter_mut() {
+            for tun in profile.tunnels.iter_mut() {
+                if failed.contains(&tun.id) && tun.is_active {
+                    tun.is_active = false;
+                    touched = true;
+                }
+            }
+        }
+        if touched {
+            let _ = save_vault(&self.vault);
+        }
+    }
+
     fn stop_tunnels_for_host_if_last(&mut self, host_id: &str) {
         if self.count_active_tabs_for_host(host_id) == 0 {
             self.host_tunnel_sessions.remove(host_id);
@@ -1601,7 +1635,7 @@ impl SupertermNativeApp {
                         if started_count > 0 {
                             self.push_log(
                                 &session_key,
-                                format!("[+] Auto-started {} port forward tunnel(s).", started_count),
+                                format!("[+] Auto-starting {} port forward tunnel(s).", started_count),
                             );
                         }
                     }
@@ -1778,6 +1812,7 @@ impl eframe::App for SupertermNativeApp {
         // Drain live SSH and Tool events from Tokio runtime
         self.process_ssh_events(ctx);
         self.process_pending_reconnects(ctx);
+        self.reap_failed_tunnels();
         self.process_shell_events();
         self.tools_state.process_events();
 
@@ -3314,7 +3349,12 @@ impl eframe::App for SupertermNativeApp {
                                 self.tx_events.clone(),
                                 ctx.clone(),
                             );
-                            self.active_tunnels.insert(tun.id.clone(), handle);
+                            // Stop whatever was under this id first: dropping a
+                            // handle without stop() leaves its task running and
+                            // holding the port.
+                            if let Some(previous) = self.active_tunnels.insert(tun.id.clone(), handle) {
+                                previous.stop();
+                            }
                             if let Some(p) = self.vault.profiles.iter_mut().find(|p| p.id == host_id) {
                                 if let Some(t) = p.tunnels.iter_mut().find(|t| t.id == tun.id) {
                                     t.is_active = true;

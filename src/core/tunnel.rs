@@ -3,7 +3,7 @@ use crate::core::vault::TunnelConfig;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
@@ -195,16 +195,48 @@ impl TunnelLogger {
     }
 }
 
+/// What a spawned tunnel has managed to do so far.
+///
+/// `spawn_tunnel` has to hand a handle back before the listener is bound --
+/// binding happens inside the task -- so the caller cannot tell a working
+/// tunnel from one that lost a port race without asking.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TunnelState {
+    /// Spawned, not yet listening (or forwarding, for a remote tunnel).
+    Starting,
+    /// Bound and serving.
+    Live,
+    /// Gave up: the port was taken, or the server refused the forward.
+    Failed,
+}
+
+impl TunnelState {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => TunnelState::Live,
+            2 => TunnelState::Failed,
+            _ => TunnelState::Starting,
+        }
+    }
+}
+
 pub struct TunnelRuntimeHandle {
     #[allow(dead_code)]
     pub tunnel_id: String,
     pub bytes_counter: Arc<AtomicU64>,
     pub abort_tx: tokio::sync::watch::Sender<bool>,
+    state: Arc<AtomicU8>,
 }
 
 impl TunnelRuntimeHandle {
     pub fn stop(&self) {
         let _ = self.abort_tx.send(true);
+    }
+
+    /// Whether the tunnel actually came up. A `Failed` tunnel is not listening
+    /// and never will be; it must not be shown or counted as live.
+    pub fn state(&self) -> TunnelState {
+        TunnelState::from_u8(self.state.load(Ordering::Relaxed))
     }
 
     pub fn bytes_transferred(&self) -> u64 {
@@ -228,6 +260,8 @@ pub fn spawn_tunnel(
     // Opens still waiting for the server, shared by every connection this
     // tunnel accepts, so a dead target cannot pile them up without bound.
     let pending_opens = Arc::new(AtomicUsize::new(0));
+    let state = Arc::new(AtomicU8::new(TunnelState::Starting as u8));
+    let task_state = state.clone();
 
     let logger = TunnelLogger::new(host_id, tx_events, egui_ctx);
 
@@ -244,9 +278,11 @@ pub fn spawn_tunnel(
                     Ok(l) => l,
                     Err(e) => {
                         emit_log(format!("[!] Failed to bind Local Tunnel {}: {}", bind_addr, e));
+                        task_state.store(TunnelState::Failed as u8, Ordering::Relaxed);
                         return;
                     }
                 };
+                task_state.store(TunnelState::Live as u8, Ordering::Relaxed);
                 emit_log(format!(
                     "[*] Local Tunnel ACTIVE: {} -> {}:{}",
                     bind_addr, remote_host, remote_port
@@ -254,8 +290,11 @@ pub fn spawn_tunnel(
 
                 loop {
                     tokio::select! {
-                        _ = abort_rx.changed() => {
-                            if *abort_rx.borrow() {
+                        // Err means the handle was dropped without stop(). Treat it
+                        // as a stop: ignoring it would spin this loop at full speed
+                        // forever, and the listener would keep the port.
+                        changed = abort_rx.changed() => {
+                            if changed.is_err() || *abort_rx.borrow() {
                                 emit_log(format!("[*] Local Tunnel STOPPED & connections closed: {}", bind_addr));
                                 break;
                             }
@@ -330,15 +369,18 @@ pub fn spawn_tunnel(
                     Ok(l) => l,
                     Err(e) => {
                         emit_log(format!("[!] Failed to bind SOCKS5 Proxy {}: {}", bind_addr, e));
+                        task_state.store(TunnelState::Failed as u8, Ordering::Relaxed);
                         return;
                     }
                 };
+                task_state.store(TunnelState::Live as u8, Ordering::Relaxed);
                 emit_log(format!("[*] Dynamic SOCKS5 Proxy ACTIVE on {}", bind_addr));
 
                 loop {
                     tokio::select! {
-                        _ = abort_rx.changed() => {
-                            if *abort_rx.borrow() {
+                        // See the local tunnel above: Err is a dropped sender.
+                        changed = abort_rx.changed() => {
+                            if changed.is_err() || *abort_rx.borrow() {
                                 emit_log(format!("[*] Dynamic SOCKS5 Proxy STOPPED & connections closed: {}", bind_addr));
                                 break;
                             }
@@ -398,6 +440,7 @@ pub fn spawn_tunnel(
 
                 match fwd_res {
                     Ok(_) => {
+                        task_state.store(TunnelState::Live as u8, Ordering::Relaxed);
                         emit_log(format!(
                             "[*] Remote Tunnel ACTIVE: {}:{} -> {}:{}",
                             bind_host, bind_port, remote_host, remote_port
@@ -408,6 +451,7 @@ pub fn spawn_tunnel(
                         // Drop the routing entry again, or a later forward on the
                         // same port would be handed this dead tunnel's target.
                         session.remote_forwards.lock().remove(&bind_port);
+                        task_state.store(TunnelState::Failed as u8, Ordering::Relaxed);
                         return;
                     }
                 }
@@ -435,6 +479,7 @@ pub fn spawn_tunnel(
         tunnel_id,
         bytes_counter,
         abort_tx,
+        state,
     }
 }
 
