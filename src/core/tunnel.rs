@@ -3,7 +3,7 @@ use crate::core::vault::TunnelConfig;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
@@ -20,6 +20,96 @@ use tokio::sync::mpsc;
 /// later connection through the tunnel would queue behind it until the app was
 /// restarted.
 const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most channel opens that may be in flight at once for one tunnel.
+///
+/// A target that black-holes connections produces one stuck open per client
+/// retry, and each of those holds a read guard until the session notices the
+/// transport is gone. Refuse past this point instead of piling them up.
+const MAX_PENDING_OPENS: usize = 32;
+
+/// Why a direct-tcpip channel could not be opened.
+enum OpenError {
+    /// The server answered, and said no.
+    Refused(russh::Error),
+    /// The server never answered within `CHANNEL_OPEN_TIMEOUT`.
+    TimedOut,
+    /// Too many opens are already stuck waiting for this tunnel.
+    TooManyPending,
+}
+
+/// Turn a channel-open error into something a human can act on.
+fn describe_open_error(e: &russh::Error) -> String {
+    match e {
+        russh::Error::ChannelOpenFailure(reason) => match reason {
+            russh::ChannelOpenFailure::AdministrativelyProhibited => {
+                "administratively prohibited (check AllowTcpForwarding / PermitOpen on the SSH server)".to_string()
+            }
+            russh::ChannelOpenFailure::ConnectFailed => {
+                "connect failed (the SSH server could not reach the target)".to_string()
+            }
+            russh::ChannelOpenFailure::ResourceShortage => {
+                "resource shortage on the SSH server".to_string()
+            }
+            russh::ChannelOpenFailure::UnknownChannelType => "unknown channel type".to_string(),
+            russh::ChannelOpenFailure::Unknown => "unspecified reason".to_string(),
+        },
+        russh::Error::Disconnect => "SSH session disconnected".to_string(),
+        other => format!("{:?}", other),
+    }
+}
+
+/// Open a direct-tcpip channel, giving up after `CHANNEL_OPEN_TIMEOUT`.
+///
+/// Dropping a pending `channel_open_direct_tcpip` future is NOT a cancel.
+/// russh has already put CHANNEL_OPEN on the wire, and it only drops a channel
+/// from its table when the server sends CHANNEL_CLOSE or CHANNEL_OPEN_FAILURE.
+/// Walk away from the future and a confirmation that lands afterwards leaves
+/// the channel open on both ends for good -- and with it the TCP connection
+/// the server made to the target. Enough of those and the target starts
+/// turning new connections away, which comes back as ChannelOpenFailure on
+/// every later attempt.
+///
+/// So the future is never dropped: it runs in its own task, and if the channel
+/// does turn up late, a second task closes it properly. `read_owned` is what
+/// lets the guard outlive this call.
+async fn open_direct_tcpip(
+    session: &Arc<ActiveSshSession>,
+    pending: &Arc<AtomicUsize>,
+    host: String,
+    port: u32,
+) -> Result<russh::Channel<russh::client::Msg>, OpenError> {
+    if pending.load(Ordering::Relaxed) >= MAX_PENDING_OPENS {
+        return Err(OpenError::TooManyPending);
+    }
+    pending.fetch_add(1, Ordering::Relaxed);
+
+    let handle = session.ssh_handle.clone();
+    let counter = pending.clone();
+    let mut task = tokio::spawn(async move {
+        let guard = handle.read_owned().await;
+        let res = guard
+            .channel_open_direct_tcpip(host, port, "127.0.0.1", 0)
+            .await;
+        counter.fetch_sub(1, Ordering::Relaxed);
+        res
+    });
+
+    match tokio::time::timeout(CHANNEL_OPEN_TIMEOUT, &mut task).await {
+        Ok(Ok(Ok(channel))) => Ok(channel),
+        Ok(Ok(Err(e))) => Err(OpenError::Refused(e)),
+        // The task itself died; treat it as a dead session rather than panic.
+        Ok(Err(_)) => Err(OpenError::Refused(russh::Error::Disconnect)),
+        Err(_) => {
+            tokio::spawn(async move {
+                if let Ok(Ok(channel)) = task.await {
+                    let _ = channel.close().await;
+                }
+            });
+            Err(OpenError::TimedOut)
+        }
+    }
+}
 
 /// Cooldown window for identical per-connection tunnel error messages so a
 /// retrying client cannot flood the host's terminal scrollback while idle.
@@ -135,6 +225,9 @@ pub fn spawn_tunnel(
     let tunnel_id = config.id.clone();
     let host_id = session.host_id.clone();
     let counter_clone = bytes_counter.clone();
+    // Opens still waiting for the server, shared by every connection this
+    // tunnel accepts, so a dead target cannot pile them up without bound.
+    let pending_opens = Arc::new(AtomicUsize::new(0));
 
     let logger = TunnelLogger::new(host_id, tx_events, egui_ctx);
 
@@ -175,29 +268,19 @@ pub fn spawn_tunnel(
                                 let mut child_abort = abort_rx.clone();
                                 let child_logger = logger.clone();
                                 let bind_for_log = bind_addr.clone();
+                                let child_pending = pending_opens.clone();
                                 tokio::spawn(async move {
                                     let child_log = |key: String, m: String| child_logger.log_throttled(key, m);
                                     if *child_abort.borrow() {
                                         let _ = local_stream.shutdown().await;
                                         return;
                                     }
-                                    // read(), not write(): channel_open_direct_tcpip takes
-                                    // &self, so several connections can open channels at once.
-                                    let channel_res = {
-                                        let guard = sess.ssh_handle.read().await;
-                                        tokio::time::timeout(
-                                            CHANNEL_OPEN_TIMEOUT,
-                                            guard.channel_open_direct_tcpip(r_host.clone(), remote_port, "127.0.0.1", 0),
-                                        )
-                                        .await
-                                    };
-                                    match channel_res {
-                                        Ok(Ok(channel)) => {
+                                    match open_direct_tcpip(&sess, &child_pending, r_host.clone(), remote_port).await {
+                                        Ok(channel) => {
                                             let mut ssh_stream = channel.into_stream();
                                             tokio::select! {
                                                 _ = child_abort.changed() => {
                                                     let _ = local_stream.shutdown().await;
-                                                    let _ = ssh_stream.shutdown().await;
                                                 }
                                                 res = copy_bidirectional(&mut local_stream, &mut ssh_stream) => {
                                                     if let Ok((tx, rx)) = res {
@@ -205,19 +288,31 @@ pub fn spawn_tunnel(
                                                     }
                                                 }
                                             }
+                                            // Close the SSH side whichever way the copy ended:
+                                            // russh only drops the channel once the server
+                                            // closes it, and the server waits for our EOF first.
+                                            let _ = ssh_stream.shutdown().await;
                                         }
-                                        Ok(Err(e)) => {
+                                        Err(OpenError::Refused(e)) => {
                                             let msg = format!(
-                                                "[!] Tunnel {}: server refused channel to {}:{} ({:?})",
-                                                bind_for_log, r_host, remote_port, e
+                                                "[!] Tunnel {}: {}:{} refused \u{2014} {}",
+                                                bind_for_log, r_host, remote_port, describe_open_error(&e)
                                             );
                                             child_log(msg.clone(), msg);
                                             let _ = local_stream.shutdown().await;
                                         }
-                                        Err(_) => {
+                                        Err(OpenError::TimedOut) => {
                                             let msg = format!(
                                                 "[!] Tunnel {}: timed out after {}s opening channel to {}:{} \u{2014} SSH session looks dead",
                                                 bind_for_log, CHANNEL_OPEN_TIMEOUT.as_secs(), r_host, remote_port
+                                            );
+                                            child_log(msg.clone(), msg);
+                                            let _ = local_stream.shutdown().await;
+                                        }
+                                        Err(OpenError::TooManyPending) => {
+                                            let msg = format!(
+                                                "[!] Tunnel {}: {} opens to {}:{} already stuck; refusing new connections until they clear",
+                                                bind_for_log, MAX_PENDING_OPENS, r_host, remote_port
                                             );
                                             child_log(msg.clone(), msg);
                                             let _ = local_stream.shutdown().await;
@@ -254,6 +349,7 @@ pub fn spawn_tunnel(
                                 let bytes_cnt = counter_clone.clone();
                                 let mut child_abort = abort_rx.clone();
                                 let child_logger = logger.clone();
+                                let child_pending = pending_opens.clone();
                                 tokio::spawn(async move {
                                     if *child_abort.borrow() {
                                         let _ = socket.shutdown().await;
@@ -265,6 +361,7 @@ pub fn spawn_tunnel(
                                         bytes_cnt,
                                         &mut child_abort,
                                         &child_logger,
+                                        &child_pending,
                                     )
                                     .await;
                                     let _ = socket.shutdown().await;
@@ -347,6 +444,7 @@ async fn handle_socks5_client(
     bytes_cnt: Arc<AtomicU64>,
     child_abort: &mut tokio::sync::watch::Receiver<bool>,
     logger: &TunnelLogger,
+    pending: &Arc<AtomicUsize>,
 ) -> anyhow::Result<()> {
     let log = |key: String, m: String| logger.log_throttled(key, m);
     // 1. Greeting: VER, NMETHODS, METHODS
@@ -393,23 +491,13 @@ async fn handle_socks5_client(
     let target_port = socket.read_u16().await? as u32;
 
     // 3. Open SSH direct-tcpip channel to target
-    let channel_res = {
-        let guard = session.ssh_handle.read().await;
-        tokio::time::timeout(
-            CHANNEL_OPEN_TIMEOUT,
-            guard.channel_open_direct_tcpip(target_host.clone(), target_port, "127.0.0.1", 0),
-        )
-        .await
-    };
-
-    match channel_res {
-        Ok(Ok(channel)) => {
+    match open_direct_tcpip(&session, pending, target_host.clone(), target_port).await {
+        Ok(channel) => {
             socket.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
             let mut ssh_stream = channel.into_stream();
             tokio::select! {
                 _ = child_abort.changed() => {
                     let _ = socket.shutdown().await;
-                    let _ = ssh_stream.shutdown().await;
                 }
                 res = copy_bidirectional(socket, &mut ssh_stream) => {
                     if let Ok((tx, rx)) = res {
@@ -417,22 +505,35 @@ async fn handle_socks5_client(
                     }
                 }
             }
+            // Close the SSH side whichever way the copy ended, so the server
+            // tears its end of the channel down instead of holding the
+            // forwarded connection open.
+            let _ = ssh_stream.shutdown().await;
         }
-        Ok(Err(e)) => {
+        Err(OpenError::Refused(e)) => {
             let msg = format!(
-                "[!] SOCKS5: server refused channel to {}:{} ({:?})",
-                target_host, target_port, e
+                "[!] SOCKS5: {}:{} refused \u{2014} {}",
+                target_host, target_port, describe_open_error(&e)
             );
             log(msg.clone(), msg);
             // 0x05 = connection refused by destination host
             let _ = socket.write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
         }
-        Err(_) => {
+        Err(OpenError::TimedOut) => {
             let msg = format!(
                 "[!] SOCKS5: timed out after {}s opening channel to {}:{} \u{2014} SSH session looks dead",
                 CHANNEL_OPEN_TIMEOUT.as_secs(),
                 target_host,
                 target_port
+            );
+            log(msg.clone(), msg);
+            // 0x04 = host unreachable
+            let _ = socket.write_all(&[0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+        }
+        Err(OpenError::TooManyPending) => {
+            let msg = format!(
+                "[!] SOCKS5: {} opens already stuck on this proxy; refusing new connections until they clear",
+                MAX_PENDING_OPENS
             );
             log(msg.clone(), msg);
             // 0x04 = host unreachable

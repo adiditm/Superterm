@@ -86,7 +86,14 @@ pub struct SshClientHandler {
     pub host: String,
     pub port: u16,
     pub session_key: String,
+    pub host_id: String,
+    /// Last channel-open failure reported to the host log, so a client that
+    /// retries in a loop cannot flood the scrollback with the same line.
+    pub last_open_failure: Option<(String, std::time::Instant)>,
 }
+
+/// How long an identical channel-open failure stays suppressed.
+const OPEN_FAILURE_THROTTLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[async_trait]
 impl client::Handler for SshClientHandler {
@@ -148,6 +155,40 @@ impl client::Handler for SshClientHandler {
                 Err(russh::Error::UnknownKey)
             }
         }
+    }
+
+    async fn channel_open_failure(
+        &mut self,
+        _channel: russh::ChannelId,
+        reason: russh::ChannelOpenFailure,
+        description: &str,
+        _language: &str,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // russh throws the server's own explanation away before the error
+        // reaches whoever called channel_open_direct_tcpip, and that text
+        // ("administratively prohibited", "connect failed: Connection
+        // refused", ...) is exactly what tells a blocked forward apart from an
+        // unreachable target. Surface it on the host's log instead.
+        let description = description.trim();
+        if description.is_empty() {
+            return Ok(());
+        }
+        let key = format!("{:?}: {}", reason, description);
+        let now = std::time::Instant::now();
+        let suppressed = matches!(
+            &self.last_open_failure,
+            Some((prev, at))
+                if prev == &key && now.duration_since(*at) < OPEN_FAILURE_THROTTLE
+        );
+        if !suppressed {
+            self.last_open_failure = Some((key.clone(), now));
+            let _ = self.tx_events.send(SshEvent::TunnelLog {
+                host_id: self.host_id.clone(),
+                message: format!("[!] SSH server refused a channel \u{2014} {}", key),
+            });
+        }
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -235,6 +276,8 @@ pub fn spawn_live_ssh_connection(
             host: host.clone(),
             port,
             session_key: session_key.clone(),
+            host_id: host_id.clone(),
+            last_open_failure: None,
         };
 
         let addr = format!("{}:{}", host, port);
