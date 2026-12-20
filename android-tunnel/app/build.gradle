@@ -49,5 +49,5 @@ dependencies {
     implementation 'com.github.mwiede:jsch:0.2.18'
     implementation 'org.bouncycastle:bcprov-jdk15to18:1.78.1'
     implementation 'mysql:mysql-connector-java:5.1.49'
-    implementation 'org.postgresql:postgresql:9.4-1206-jdbc41'
+    implementation files('libs/postgresql-42.2.27.jre7.jar')
 }

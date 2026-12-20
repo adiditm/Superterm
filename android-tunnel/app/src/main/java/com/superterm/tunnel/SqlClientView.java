@@ -204,6 +204,18 @@ public class SqlClientView extends LinearLayout {
         });
         toolbar.addView(btnAddDb);
 
+        View spEdit = new View(ctx);
+        toolbar.addView(spEdit, new LayoutParams(dp(4), 1));
+
+        Button btnEditDb = makeButton("Edit", "#374151");
+        btnEditDb.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEditConnectionDialog();
+            }
+        });
+        toolbar.addView(btnEditDb);
+
         View spF = new View(ctx);
         toolbar.addView(spF, new LayoutParams(dp(4), 1));
 
@@ -1002,10 +1014,27 @@ public class SqlClientView extends LinearLayout {
     }
 
     private void showAddConnectionDialog() {
-        showAddConnectionDialog("Local DB", "127.0.0.1", 3306, "MySQL");
+        showConnectionDialog(null, "Local DB", "127.0.0.1", 3306, "MySQL");
     }
 
     private void showAddConnectionDialog(String preName, String preHost, int prePort, String preType) {
+        showConnectionDialog(null, preName, preHost, prePort, preType);
+    }
+
+    private void showEditConnectionDialog() {
+        TunnelModels.SqlConfig cfg = getSelectedConfig();
+        if (cfg == null) {
+            Toast.makeText(ctx, "No DB connection selected.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (cfg.id != null && cfg.id.startsWith("__tunnel_stub__:")) {
+            showConnectionDialog(null, cfg.name, cfg.host, cfg.port, cfg.dbType);
+            return;
+        }
+        showConnectionDialog(cfg, cfg.name, cfg.host, cfg.port, cfg.dbType);
+    }
+
+    private void showConnectionDialog(final TunnelModels.SqlConfig editing, String preName, String preHost, int prePort, String preType) {
         ScrollView sv = new ScrollView(ctx);
         LinearLayout layout = new LinearLayout(ctx);
         layout.setOrientation(VERTICAL);
@@ -1027,15 +1056,15 @@ public class SqlClientView extends LinearLayout {
         final EditText edName = addField(layout, "Connection Name", preName);
         final EditText edHost = addField(layout, "Host", preHost);
         final EditText edPort = addField(layout, "Port", String.valueOf(prePort));
-        final EditText edUser = addField(layout, "Username", "PostgreSQL".equalsIgnoreCase(preType) ? "postgres" : "root");
-        final EditText edPass = addField(layout, "Password", "");
+        final EditText edUser = addField(layout, "Username", editing != null ? editing.user : ("PostgreSQL".equalsIgnoreCase(preType) ? "postgres" : "root"));
+        final EditText edPass = addField(layout, "Password", editing != null ? editing.pass : "");
         edPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        final EditText edDb = addField(layout, "Database", "");
+        final EditText edDb = addField(layout, "Database", editing != null ? editing.database : "");
 
         final java.util.List<TunnelModels.TunnelConfig> liveTunnels = livePortsProvider != null
                 ? livePortsProvider.getLiveLocalTunnels()
                 : java.util.Collections.<TunnelModels.TunnelConfig>emptyList();
-        if (!liveTunnels.isEmpty()) {
+        if (editing == null && !liveTunnels.isEmpty()) {
             TextView lblLive = new TextView(ctx);
             lblLive.setText("Quick-fill from Live Tunnel (optional):");
             lblLive.setPadding(0, dp(8), 0, 0);
@@ -1084,14 +1113,16 @@ public class SqlClientView extends LinearLayout {
         sv.addView(layout);
 
         new AlertDialog.Builder(ctx)
-                .setTitle("Add SQL Connection")
+                .setTitle(editing != null ? "Edit SQL Connection" : "Add SQL Connection")
                 .setView(sv)
                 .setPositiveButton("Save", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         try {
-                            TunnelModels.SqlConfig c = new TunnelModels.SqlConfig();
-                            c.id = UUID.randomUUID().toString();
+                            TunnelModels.SqlConfig c = (editing != null) ? editing : new TunnelModels.SqlConfig();
+                            if (editing == null) {
+                                c.id = UUID.randomUUID().toString();
+                            }
                             c.dbType = spType.getSelectedItem().toString();
                             c.name = edName.getText().toString().trim();
                             if (c.name.isEmpty()) c.name = c.dbType;
@@ -1100,7 +1131,16 @@ public class SqlClientView extends LinearLayout {
                             c.user = edUser.getText().toString().trim();
                             c.pass = edPass.getText().toString();
                             c.database = edDb.getText().toString().trim();
-                            sqlConnections.add(c);
+                            if (editing == null) {
+                                sqlConnections.add(c);
+                            } else {
+                                for (ConnTabState t : connTabs) {
+                                    if (c.id.equals(t.selectedConnId)) {
+                                        closeQuietly(t.cachedConn);
+                                        t.cachedConn = null;
+                                    }
+                                }
+                            }
                             currentTab().selectedConnId = c.id;
                             refreshSpinner();
                             saveCallback.onSqlConnectionsChanged();

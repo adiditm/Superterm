@@ -19,3 +19,4 @@ Thumbs.db
 android-tunnel/.gradle/
 android-tunnel/build/
 android-tunnel/app/build/
+android-tunnel/app/libs/
