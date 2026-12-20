@@ -49,6 +49,7 @@ public class SqlClientView extends LinearLayout {
 
     public interface LivePortsProvider {
         java.util.Set<Integer> getLiveLocalPorts();
+        java.util.List<TunnelModels.TunnelConfig> getLiveLocalTunnels();
     }
 
     private static class QueryResultTab {
@@ -91,6 +92,8 @@ public class SqlClientView extends LinearLayout {
     private ResultGridAdapter resultAdapter;
     private int[] colWidthsPx = new int[0];
     private boolean suppressingSpinner = false;
+    private boolean filterLiveOnly = true;
+    private Button btnFilterLive;
 
     public SqlClientView(
             Context context,
@@ -199,6 +202,21 @@ public class SqlClientView extends LinearLayout {
             }
         });
         toolbar.addView(btnAddDb);
+
+        View spF = new View(ctx);
+        toolbar.addView(spF, new LayoutParams(dp(4), 1));
+
+        btnFilterLive = makeButton("Live", "#2563EB");
+        btnFilterLive.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                filterLiveOnly = !filterLiveOnly;
+                btnFilterLive.setText(filterLiveOnly ? "Live" : "All");
+                btnFilterLive.setBackgroundColor(Color.parseColor(filterLiveOnly ? "#2563EB" : "#374151"));
+                refreshSpinner();
+            }
+        });
+        toolbar.addView(btnFilterLive);
 
         View sp2 = new View(ctx);
         toolbar.addView(sp2, new LayoutParams(dp(4), 1));
@@ -428,7 +446,7 @@ public class SqlClientView extends LinearLayout {
             visibleConnections.clear();
             for (TunnelModels.SqlConfig c : sqlConnections) {
                 boolean isLocalhost = "127.0.0.1".equals(c.host) || "localhost".equalsIgnoreCase(c.host);
-                if (!isLocalhost || livePorts.contains(c.port)) {
+                if (!filterLiveOnly || !isLocalhost || livePorts.contains(c.port)) {
                     visibleConnections.add(c);
                 }
             }
@@ -437,10 +455,12 @@ public class SqlClientView extends LinearLayout {
             if (visibleConnections.isEmpty()) {
                 labels.add(sqlConnections.isEmpty()
                         ? "(No SQL connections — tap + DB or Import .stvault)"
-                        : "(No connected tunnel — connect a host in SSH Tunnels first)");
+                        : "(No live tunnel matches saved DBs — tap 'All' or '+ DB')");
             } else {
                 for (TunnelModels.SqlConfig c : visibleConnections) {
-                    labels.add(c.name + " [" + c.summary() + "]");
+                    boolean isLocalhost = "127.0.0.1".equals(c.host) || "localhost".equalsIgnoreCase(c.host);
+                    String tag = (isLocalhost && !livePorts.contains(c.port)) ? "[OFFLINE] " : "";
+                    labels.add(tag + c.name + " [" + c.summary() + "]");
                 }
             }
             ArrayAdapter<String> ad = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, labels);
@@ -968,6 +988,42 @@ public class SqlClientView extends LinearLayout {
         final EditText edPass = addField(layout, "Password", "");
         edPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         final EditText edDb = addField(layout, "Database", "");
+
+        final java.util.List<TunnelModels.TunnelConfig> liveTunnels = livePortsProvider != null
+                ? livePortsProvider.getLiveLocalTunnels()
+                : java.util.Collections.<TunnelModels.TunnelConfig>emptyList();
+        if (!liveTunnels.isEmpty()) {
+            TextView lblLive = new TextView(ctx);
+            lblLive.setText("Quick-fill from Live Tunnel (optional):");
+            lblLive.setPadding(0, dp(8), 0, 0);
+            layout.addView(lblLive, 0);
+
+            Spinner spLive = new Spinner(ctx);
+            List<String> liveLabels = new ArrayList<>();
+            liveLabels.add("(Manual entry)");
+            for (TunnelModels.TunnelConfig lt : liveTunnels) {
+                liveLabels.add(lt.name + " (127.0.0.1:" + lt.bindPort + ")");
+            }
+            ArrayAdapter<String> liveAd = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, liveLabels);
+            liveAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            spLive.setAdapter(liveAd);
+            spLive.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override
+                public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                    if (pos > 0 && pos - 1 < liveTunnels.size()) {
+                        TunnelModels.TunnelConfig lt = liveTunnels.get(pos - 1);
+                        edName.setText(lt.name);
+                        edHost.setText("127.0.0.1");
+                        edPort.setText(String.valueOf(lt.bindPort));
+                    }
+                }
+
+                @Override
+                public void onNothingSelected(AdapterView<?> parent) {
+                }
+            });
+            layout.addView(spLive, 1);
+        }
 
         spType.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override

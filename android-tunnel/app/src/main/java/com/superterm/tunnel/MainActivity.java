@@ -281,6 +281,13 @@ public class MainActivity extends Activity {
                         ? tunnelService.getLiveLocalPorts()
                         : java.util.Collections.<Integer>emptySet();
             }
+
+            @Override
+            public java.util.List<TunnelModels.TunnelConfig> getLiveLocalTunnels() {
+                return (bound && tunnelService != null)
+                        ? tunnelService.getLiveLocalTunnels()
+                        : java.util.Collections.<TunnelModels.TunnelConfig>emptyList();
+            }
         });
         sqlClientView.setVisibility(View.GONE);
         root.addView(sqlClientView, new LinearLayout.LayoutParams(
@@ -298,6 +305,9 @@ public class MainActivity extends Activity {
         sqlClientView.setVisibility(showTunnels ? View.GONE : View.VISIBLE);
         btnModeTunnels.setBackgroundColor(Color.parseColor(showTunnels ? "#2563EB" : "#1F2937"));
         btnModeSql.setBackgroundColor(Color.parseColor(showTunnels ? "#1F2937" : "#2563EB"));
+        if (!showTunnels && sqlClientView != null) {
+            sqlClientView.onConnectionsReloaded();
+        }
     }
 
     @Override
