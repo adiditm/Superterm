@@ -85,6 +85,19 @@ public class TunnelService extends Service {
             });
         }
 
+        public void resize(final int cols, final int rows, final int wPx, final int hPx) {
+            if (closed) return;
+            executor.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        channel.setPtySize(cols, rows, wPx, hPx);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
         public void close() {
             closed = true;
             executor.submit(new Runnable() {
@@ -225,7 +238,7 @@ public class TunnelService extends Service {
         }
     }
 
-    public void openShell(final String profileId, final ShellListener shellListener, final ShellReadyCallback readyCallback) {
+    public void openShell(final String profileId, final int initCols, final int initRows, final ShellListener shellListener, final ShellReadyCallback readyCallback) {
         final ConnState hst = hostStates.get(profileId);
         if (hst == null || hst.status != Status.LIVE || hst.session == null || !hst.session.isConnected()) {
             shellListener.onClosed("Host is not connected.");
@@ -239,8 +252,8 @@ public class TunnelService extends Service {
                 try {
                     ch = (ChannelShell) session.openChannel("shell");
                     ch.setPty(true);
-                    ch.setPtyType("vt100");
-                    ch.setPtySize(100, 32, 0, 0);
+                    ch.setPtyType("xterm");
+                    ch.setPtySize(Math.max(20, initCols), Math.max(8, initRows), 0, 0);
                     InputStream in = ch.getInputStream();
                     OutputStream out = ch.getOutputStream();
                     ch.connect(10000);

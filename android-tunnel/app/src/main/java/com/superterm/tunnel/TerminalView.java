@@ -5,7 +5,9 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,14 +25,12 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 public class TerminalView extends LinearLayout {
 
@@ -44,14 +44,9 @@ public class TerminalView extends LinearLayout {
         String title;
         TunnelModels.HostProfile profile;
         TunnelService.ShellHandle handle;
-        final StringBuilder buffer = new StringBuilder();
+        VtScreen screen;
         boolean closed = false;
     }
-
-    private static final int MAX_BUFFER_CHARS = 16000;
-    private static final Pattern ANSI_OSC = Pattern.compile("\\u001B\\][^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)");
-    private static final Pattern ANSI_CSI = Pattern.compile("\\u001B\\[[0-9;?]*[ -/]*[@-~]");
-    private static final Pattern ANSI_OTHER = Pattern.compile("\\u001B[@-Z\\\\-_]");
 
     private final Context ctx;
     private final HostProvider provider;
@@ -60,8 +55,9 @@ public class TerminalView extends LinearLayout {
     private int activeTabIndex = -1;
 
     private LinearLayout tabBar;
-    private ScrollView outScroll;
-    private TerminalScreenView outView;
+    private TerminalScreenView screenView;
+    private int termCols = 100;
+    private int termRows = 28;
 
     public TerminalView(Context context, HostProvider provider) {
         super(context);
@@ -73,7 +69,6 @@ public class TerminalView extends LinearLayout {
 
         buildUi();
         refreshTabs();
-        refreshOutput();
     }
 
     public int getTabCount() {
@@ -93,22 +88,23 @@ public class TerminalView extends LinearLayout {
         final TermTab tab = new TermTab();
         tab.profile = profile;
         tab.title = sameCount == 0 ? profile.name : (profile.name + " #" + (sameCount + 1));
-        tab.buffer.append("Opening SSH shell to ").append(profile.username).append("@").append(profile.host).append("...\n");
+        tab.screen = new VtScreen(termCols, termRows);
+        tab.screen.feed("Opening SSH shell to " + profile.username + "@" + profile.host + "...\r\n");
         tabs.add(tab);
         activeTabIndex = tabs.size() - 1;
         provider.onTerminalCountChanged(tabs.size());
         refreshTabs();
-        refreshOutput();
+        screenView.invalidate();
 
-        svc.openShell(profile.id, new TunnelService.ShellListener() {
+        svc.openShell(profile.id, termCols, termRows, new TunnelService.ShellListener() {
             @Override
             public void onOutput(final String text) {
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        appendOutput(tab, text);
+                        tab.screen.feed(text);
                         if (isActiveTab(tab)) {
-                            refreshOutput();
+                            screenView.invalidate();
                         }
                     }
                 });
@@ -121,9 +117,9 @@ public class TerminalView extends LinearLayout {
                     public void run() {
                         tab.closed = true;
                         tab.handle = null;
-                        appendOutput(tab, "\n[" + reason + "]\n");
+                        tab.screen.feed("\r\n[" + reason + "]\r\n");
                         if (isActiveTab(tab)) {
-                            refreshOutput();
+                            screenView.invalidate();
                         }
                     }
                 });
@@ -135,6 +131,7 @@ public class TerminalView extends LinearLayout {
                     @Override
                     public void run() {
                         tab.handle = handle;
+                        handle.resize(termCols, termRows, screenView.getWidth(), screenView.getHeight());
                     }
                 });
             }
@@ -188,20 +185,11 @@ public class TerminalView extends LinearLayout {
         tabScroll.addView(tabBar);
         addView(tabScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. Direct-Typing Terminal Output Screen (tap anywhere to open keyboard & type directly)
-        outScroll = new ScrollView(ctx);
-        outScroll.setBackgroundColor(Color.parseColor("#0B0D11"));
-        outScroll.setFillViewport(true);
-        outScroll.setPadding(dp(10), dp(8), dp(10), dp(8));
+        // 2. 2D VT100/xterm Canvas Terminal Screen (tap anywhere to open keyboard & type directly)
+        screenView = new TerminalScreenView(ctx);
+        addView(screenView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        outView = new TerminalScreenView(ctx);
-        outView.setTextColor(Color.parseColor("#E5E7EB"));
-        outView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        outView.setTypeface(Typeface.MONOSPACE);
-        outScroll.addView(outView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        addView(outScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        // 3. Quick Keys Bar (Ctrl+C, Ctrl+D, Ctrl+Z, Tab, Esc, Arrows, Paste, Copy, Clear)
+        // 3. Quick Keys Bar (Ctrl+C/D/Z, Tab, Esc, Arrows, F1-F10 for mc, Paste, Copy, Clear)
         HorizontalScrollView keyScroll = new HorizontalScrollView(ctx);
         keyScroll.setHorizontalScrollBarEnabled(false);
         keyScroll.setPadding(0, dp(6), 0, dp(2));
@@ -217,6 +205,16 @@ public class TerminalView extends LinearLayout {
         addKeyBtn(keyBar, "↓", new byte[]{27, '[', 'B'});
         addKeyBtn(keyBar, "←", new byte[]{27, '[', 'D'});
         addKeyBtn(keyBar, "→", new byte[]{27, '[', 'C'});
+        addKeyBtn(keyBar, "F1", new byte[]{27, 'O', 'P'});
+        addKeyBtn(keyBar, "F2", new byte[]{27, 'O', 'Q'});
+        addKeyBtn(keyBar, "F3", new byte[]{27, 'O', 'R'});
+        addKeyBtn(keyBar, "F4", new byte[]{27, 'O', 'S'});
+        addKeyBtn(keyBar, "F5", new byte[]{27, '[', '1', '5', '~'});
+        addKeyBtn(keyBar, "F6", new byte[]{27, '[', '1', '7', '~'});
+        addKeyBtn(keyBar, "F7", new byte[]{27, '[', '1', '8', '~'});
+        addKeyBtn(keyBar, "F8", new byte[]{27, '[', '1', '9', '~'});
+        addKeyBtn(keyBar, "F9", new byte[]{27, '[', '2', '0', '~'});
+        addKeyBtn(keyBar, "F10", new byte[]{27, '[', '2', '1', '~'});
 
         Button btnPaste = makeButton("Paste", "#374151");
         btnPaste.setOnClickListener(new OnClickListener() {
@@ -241,8 +239,8 @@ public class TerminalView extends LinearLayout {
                 if (activeTabIndex >= 0 && activeTabIndex < tabs.size()) {
                     ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
                     if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("Superterm Terminal", tabs.get(activeTabIndex).buffer.toString()));
-                        Toast.makeText(ctx, "Terminal output copied.", Toast.LENGTH_SHORT).show();
+                        cm.setPrimaryClip(ClipData.newPlainText("Superterm Terminal", tabs.get(activeTabIndex).screen.getPlainText()));
+                        Toast.makeText(ctx, "Terminal screen copied.", Toast.LENGTH_SHORT).show();
                     }
                 }
             }
@@ -255,8 +253,8 @@ public class TerminalView extends LinearLayout {
             @Override
             public void onClick(View v) {
                 if (activeTabIndex >= 0 && activeTabIndex < tabs.size()) {
-                    tabs.get(activeTabIndex).buffer.setLength(0);
-                    refreshOutput();
+                    tabs.get(activeTabIndex).screen.clearAll();
+                    screenView.invalidate();
                 }
             }
         });
@@ -279,13 +277,9 @@ public class TerminalView extends LinearLayout {
     }
 
     private void sendBytes(byte[] bytes) {
-        if (activeTabIndex < 0 || activeTabIndex >= tabs.size()) {
-            return;
-        }
+        if (activeTabIndex < 0 || activeTabIndex >= tabs.size()) return;
         TermTab tab = tabs.get(activeTabIndex);
-        if (tab.handle == null || tab.closed) {
-            return;
-        }
+        if (tab.handle == null || tab.closed) return;
         tab.handle.write(bytes);
     }
 
@@ -335,11 +329,116 @@ public class TerminalView extends LinearLayout {
         return false;
     }
 
-    private class TerminalScreenView extends TextView {
+    private class TerminalScreenView extends View {
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bgPaint = new Paint();
+        private final Paint cursorPaint = new Paint();
+        private float charW;
+        private float lineH;
+        private float baselineOffset;
+
         TerminalScreenView(Context context) {
             super(context);
             setFocusable(true);
             setFocusableInTouchMode(true);
+
+            textPaint.setTypeface(Typeface.MONOSPACE);
+            textPaint.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, 15, getResources().getDisplayMetrics()));
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            charW = textPaint.measureText("M");
+            lineH = (float) Math.ceil(fm.descent - fm.ascent + fm.leading);
+            baselineOffset = -fm.ascent;
+
+            cursorPaint.setColor(Color.parseColor("#60A5FA"));
+            cursorPaint.setAlpha(180);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0 || charW <= 0 || lineH <= 0) return;
+            int newCols = Math.max(20, (int) ((w - dp(8)) / charW));
+            int newRows = Math.max(8, (int) ((h - dp(8)) / lineH));
+            if (newCols != termCols || newRows != termRows) {
+                termCols = newCols;
+                termRows = newRows;
+                for (TermTab t : tabs) {
+                    t.screen.resize(termCols, termRows);
+                    if (t.handle != null) {
+                        t.handle.resize(termCols, termRows, w, h);
+                    }
+                }
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawColor(VtScreen.DEFAULT_BG);
+            if (activeTabIndex < 0 || activeTabIndex >= tabs.size()) {
+                textPaint.setColor(VtScreen.DEFAULT_FG);
+                canvas.drawText("No open terminal. Connect a host in SSH Tunnels or tap '+ Terminal'.",
+                        dp(8), dp(8) + baselineOffset, textPaint);
+                return;
+            }
+
+            VtScreen scr = tabs.get(activeTabIndex).screen;
+            float padX = dp(4);
+            float padY = dp(4);
+
+            synchronized (scr) {
+                int rCount = scr.getRows();
+                int cCount = scr.getCols();
+                char[][] ch = scr.getChars();
+                int[][] fgs = scr.getFgs();
+                int[][] bgs = scr.getBgs();
+
+                for (int r = 0; r < rCount; r++) {
+                    float top = padY + r * lineH;
+                    float base = top + baselineOffset;
+
+                    // Draw non-default background runs
+                    int c = 0;
+                    while (c < cCount) {
+                        int bg = bgs[r][c];
+                        int runEnd = c + 1;
+                        while (runEnd < cCount && bgs[r][runEnd] == bg) runEnd++;
+                        if (bg != VtScreen.DEFAULT_BG) {
+                            bgPaint.setColor(bg);
+                            canvas.drawRect(padX + c * charW, top, padX + runEnd * charW, top + lineH, bgPaint);
+                        }
+                        c = runEnd;
+                    }
+
+                    // Draw foreground text runs
+                    c = 0;
+                    while (c < cCount) {
+                        int fg = fgs[r][c];
+                        int runEnd = c + 1;
+                        while (runEnd < cCount && fgs[r][runEnd] == fg) runEnd++;
+                        boolean allSpace = true;
+                        for (int k = c; k < runEnd; k++) {
+                            if (ch[r][k] != ' ') {
+                                allSpace = false;
+                                break;
+                            }
+                        }
+                        if (!allSpace) {
+                            textPaint.setColor(fg);
+                            canvas.drawText(ch[r], c, runEnd - c, padX + c * charW, base, textPaint);
+                        }
+                        c = runEnd;
+                    }
+                }
+
+                // Draw cursor
+                int cr = scr.getCurR();
+                int cc = scr.getCurC();
+                float cx = padX + cc * charW;
+                float cy = padY + cr * lineH;
+                canvas.drawRect(cx, cy, cx + charW, cy + lineH, cursorPaint);
+            }
         }
 
         @Override
@@ -401,35 +500,6 @@ public class TerminalView extends LinearLayout {
         }
     }
 
-    private void appendOutput(TermTab tab, String raw) {
-        String clean = ANSI_OSC.matcher(raw).replaceAll("");
-        clean = ANSI_CSI.matcher(clean).replaceAll("");
-        clean = ANSI_OTHER.matcher(clean).replaceAll("");
-        clean = clean.replace("\r\n", "\n");
-
-        for (int i = 0; i < clean.length(); i++) {
-            char c = clean.charAt(i);
-            if (c == '\r') {
-                int lastNl = tab.buffer.lastIndexOf("\n");
-                if (lastNl >= 0) {
-                    tab.buffer.setLength(lastNl + 1);
-                } else {
-                    tab.buffer.setLength(0);
-                }
-            } else if (c == '\b') {
-                if (tab.buffer.length() > 0 && tab.buffer.charAt(tab.buffer.length() - 1) != '\n') {
-                    tab.buffer.deleteCharAt(tab.buffer.length() - 1);
-                }
-            } else {
-                tab.buffer.append(c);
-            }
-        }
-
-        if (tab.buffer.length() > MAX_BUFFER_CHARS) {
-            tab.buffer.delete(0, tab.buffer.length() - MAX_BUFFER_CHARS);
-        }
-    }
-
     private void refreshTabs() {
         tabBar.removeAllViews();
         for (int i = 0; i < tabs.size(); i++) {
@@ -453,7 +523,7 @@ public class TerminalView extends LinearLayout {
                 public void onClick(View v) {
                     activeTabIndex = idx;
                     refreshTabs();
-                    refreshOutput();
+                    screenView.invalidate();
                 }
             });
             pill.addView(tv);
@@ -475,7 +545,7 @@ public class TerminalView extends LinearLayout {
                     }
                     provider.onTerminalCountChanged(tabs.size());
                     refreshTabs();
-                    refreshOutput();
+                    screenView.invalidate();
                 }
             });
             pill.addView(close);
@@ -516,19 +586,5 @@ public class TerminalView extends LinearLayout {
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
-    }
-
-    private void refreshOutput() {
-        if (activeTabIndex < 0 || activeTabIndex >= tabs.size()) {
-            outView.setText("No open terminal.\nConnect a host in 'SSH Tunnels' to automatically open a terminal, or tap '+ Terminal'.");
-            return;
-        }
-        outView.setText(tabs.get(activeTabIndex).buffer.toString());
-        outScroll.post(new Runnable() {
-            @Override
-            public void run() {
-                outScroll.fullScroll(View.FOCUS_DOWN);
-            }
-        });
     }
 }
