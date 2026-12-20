@@ -130,4 +130,46 @@ public class TunnelModels {
             return profile.id + "::" + tunnel.id;
         }
     }
+
+    public static class SqlConfig {
+        public String id;
+        public String name;
+        public String host;
+        public int port;
+        public String user;
+        public String pass;
+        public String database;
+        public String dbType; // "MySQL" or "PostgreSQL"
+
+        public static SqlConfig fromJson(JSONObject obj) {
+            SqlConfig c = new SqlConfig();
+            c.id = obj.optString("id", "");
+            c.name = obj.optString("name", "DB");
+            c.host = obj.optString("host", "127.0.0.1");
+            c.dbType = obj.optString("db_type", "MySQL");
+            int defPort = "PostgreSQL".equalsIgnoreCase(c.dbType) ? 5432 : 3306;
+            c.port = obj.optInt("port", defPort);
+            c.user = obj.optString("user", "");
+            c.pass = obj.optString("pass", "");
+            c.database = obj.optString("database", "");
+            return c;
+        }
+
+        public JSONObject toJson() throws JSONException {
+            JSONObject obj = new JSONObject();
+            obj.put("id", id);
+            obj.put("name", name);
+            obj.put("host", host);
+            obj.put("port", port);
+            obj.put("user", user);
+            obj.put("pass", pass);
+            obj.put("database", database);
+            obj.put("db_type", dbType);
+            return obj;
+        }
+
+        public String summary() {
+            return dbType + " — " + host + ":" + port + (database != null && !database.isEmpty() ? "/" + database : "");
+        }
+    }
 }

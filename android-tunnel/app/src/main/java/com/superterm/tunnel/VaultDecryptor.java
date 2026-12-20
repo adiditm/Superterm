@@ -75,4 +75,19 @@ public class VaultDecryptor {
         }
         return list;
     }
+
+    public static List<TunnelModels.SqlConfig> parseSqlConnections(String vaultJson) throws Exception {
+        JSONObject root = new JSONObject(vaultJson);
+        JSONArray arr = root.optJSONArray("sql_connections");
+        List<TunnelModels.SqlConfig> list = new ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null) {
+                    list.add(TunnelModels.SqlConfig.fromJson(obj));
+                }
+            }
+        }
+        return list;
+    }
 }

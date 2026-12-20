@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<TunnelModels.HostProfile> profiles = new ArrayList<>();
+    private final List<TunnelModels.SqlConfig> sqlConnections = new ArrayList<>();
     private final List<ListRow> rows = new ArrayList<>();
 
     private TunnelService tunnelService;
@@ -76,6 +77,10 @@ public class MainActivity extends Activity {
     private RowAdapter adapter;
     private TextView logView;
     private ScrollView logScrollView;
+    private LinearLayout tunnelPane;
+    private SqlClientView sqlClientView;
+    private Button btnModeTunnels;
+    private Button btnModeSql;
 
     private Uri pendingPickedUri;
     private EditText dialogPathInput;
@@ -170,6 +175,38 @@ public class MainActivity extends Activity {
 
         root.addView(header);
 
+        // Mode switcher: Tunnels | SQL Client
+        LinearLayout modeBar = new LinearLayout(this);
+        modeBar.setOrientation(LinearLayout.HORIZONTAL);
+        modeBar.setPadding(0, 0, 0, dp(8));
+
+        btnModeTunnels = makeButton("SSH Tunnels", "#2563EB");
+        btnModeTunnels.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchMode(true);
+            }
+        });
+        modeBar.addView(btnModeTunnels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View spMode = new View(this);
+        modeBar.addView(spMode, new LinearLayout.LayoutParams(dp(8), 1));
+
+        btnModeSql = makeButton("SQL Client", "#1F2937");
+        btnModeSql.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchMode(false);
+            }
+        });
+        modeBar.addView(btnModeSql, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        root.addView(modeBar);
+
+        // Tunnels Pane
+        tunnelPane = new LinearLayout(this);
+        tunnelPane.setOrientation(LinearLayout.VERTICAL);
+
         // Host + Tunnel list
         ListView listView = new ListView(this);
         listView.setDividerHeight(dp(4));
@@ -177,7 +214,7 @@ public class MainActivity extends Activity {
         listView.setAdapter(adapter);
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.45f);
-        root.addView(listView, listLp);
+        tunnelPane.addView(listView, listLp);
 
         // Log header
         LinearLayout logHeader = new LinearLayout(this);
@@ -203,7 +240,7 @@ public class MainActivity extends Activity {
             }
         });
         logHeader.addView(btnClearLogs);
-        root.addView(logHeader);
+        tunnelPane.addView(logHeader);
 
         // Log box
         logScrollView = new ScrollView(this);
@@ -219,7 +256,25 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.65f);
-        root.addView(logScrollView, logLp);
+        tunnelPane.addView(logScrollView, logLp);
+
+        root.addView(tunnelPane, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // SQL Client Pane
+        sqlClientView = new SqlClientView(this, sqlConnections, new SqlClientView.VaultSaveCallback() {
+            @Override
+            public void onSqlConnectionsChanged() {
+                try {
+                    saveCurrentProfilesAsVault();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Failed to save SQL config: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        sqlClientView.setVisibility(View.GONE);
+        root.addView(sqlClientView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
 
@@ -228,8 +283,18 @@ public class MainActivity extends Activity {
         bindService(svcIntent, serviceConn, Context.BIND_AUTO_CREATE);
     }
 
+    private void switchMode(boolean showTunnels) {
+        tunnelPane.setVisibility(showTunnels ? View.VISIBLE : View.GONE);
+        sqlClientView.setVisibility(showTunnels ? View.GONE : View.VISIBLE);
+        btnModeTunnels.setBackgroundColor(Color.parseColor(showTunnels ? "#2563EB" : "#1F2937"));
+        btnModeSql.setBackgroundColor(Color.parseColor(showTunnels ? "#1F2937" : "#2563EB"));
+    }
+
     @Override
     protected void onDestroy() {
+        if (sqlClientView != null) {
+            sqlClientView.shutdown();
+        }
         if (bound) {
             if (tunnelService != null) {
                 tunnelService.setListener(null);
@@ -318,12 +383,17 @@ public class MainActivity extends Activity {
             String json = new String(bytes, StandardCharsets.UTF_8);
             profiles.clear();
             profiles.addAll(VaultDecryptor.parseProfiles(json));
+            sqlConnections.clear();
+            sqlConnections.addAll(VaultDecryptor.parseSqlConnections(json));
             if (!internal.exists()) {
                 try (FileOutputStream fos = new FileOutputStream(internal)) {
                     fos.write(bytes);
                 }
             }
             rebuildRows();
+            if (sqlClientView != null) {
+                sqlClientView.onConnectionsReloaded();
+            }
         } catch (Exception e) {
             Toast.makeText(this, "Failed to load saved vault: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -357,6 +427,11 @@ public class MainActivity extends Activity {
             arr.put(p.toJson());
         }
         root.put("profiles", arr);
+        JSONArray sqlArr = new JSONArray();
+        for (TunnelModels.SqlConfig c : sqlConnections) {
+            sqlArr.put(c.toJson());
+        }
+        root.put("sql_connections", sqlArr);
         saveVaultJson(root.toString());
     }
 
@@ -432,6 +507,7 @@ public class MainActivity extends Activity {
 
                     final String json = VaultDecryptor.decryptStvault(raw, masterPassword);
                     final List<TunnelModels.HostProfile> parsed = VaultDecryptor.parseProfiles(json);
+                    final List<TunnelModels.SqlConfig> parsedSql = VaultDecryptor.parseSqlConnections(json);
                     saveVaultJson(json);
 
                     mainHandler.post(new Runnable() {
@@ -439,11 +515,16 @@ public class MainActivity extends Activity {
                         public void run() {
                             profiles.clear();
                             profiles.addAll(parsed);
+                            sqlConnections.clear();
+                            sqlConnections.addAll(parsedSql);
                             rebuildRows();
+                            if (sqlClientView != null) {
+                                sqlClientView.onConnectionsReloaded();
+                            }
                             int tCount = 0;
                             for (TunnelModels.HostProfile p : profiles) tCount += p.tunnels.size();
                             Toast.makeText(MainActivity.this,
-                                    "Imported " + profiles.size() + " host(s) & " + tCount + " tunnel(s).",
+                                    "Imported " + profiles.size() + " host(s), " + tCount + " tunnel(s), " + sqlConnections.size() + " SQL conn(s).",
                                     Toast.LENGTH_LONG).show();
                         }
                     });

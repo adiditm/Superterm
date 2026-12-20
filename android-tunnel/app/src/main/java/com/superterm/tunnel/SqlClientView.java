@@ -1,0 +1,789 @@
+package com.superterm.tunnel;
+
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TableLayout;
+import android.widget.TableRow;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class SqlClientView extends LinearLayout {
+
+    public interface VaultSaveCallback {
+        void onSqlConnectionsChanged();
+    }
+
+    private static class QueryResultTab {
+        String title;
+        String summary;
+        boolean isError;
+        List<String> columns = new ArrayList<>();
+        List<List<String>> rows = new ArrayList<>();
+    }
+
+    private static class ConnTabState {
+        String title;
+        int selectedConnIndex = 0;
+        String sqlText = "SELECT 1;\n";
+        final List<QueryResultTab> results = new ArrayList<>();
+        int activeResultIndex = 0;
+    }
+
+    private final Context ctx;
+    private final List<TunnelModels.SqlConfig> sqlConnections;
+    private final VaultSaveCallback saveCallback;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+
+    private final List<ConnTabState> connTabs = new ArrayList<>();
+    private int activeConnTabIndex = 0;
+
+    private LinearLayout connTabBar;
+    private Spinner connSpinner;
+    private EditText sqlEditor;
+    private LinearLayout resultTabBar;
+    private TextView resultSummaryView;
+    private LinearLayout resultActionBar;
+    private TableLayout resultTable;
+    private boolean suppressingSpinner = false;
+
+    public SqlClientView(Context context, List<TunnelModels.SqlConfig> sqlConnections, VaultSaveCallback saveCallback) {
+        super(context);
+        this.ctx = context;
+        this.sqlConnections = sqlConnections;
+        this.saveCallback = saveCallback;
+
+        setOrientation(VERTICAL);
+        setBackgroundColor(Color.parseColor("#111318"));
+
+        ConnTabState first = new ConnTabState();
+        first.title = "Query 1";
+        connTabs.add(first);
+
+        buildUi();
+        refreshAll();
+    }
+
+    public void onConnectionsReloaded() {
+        refreshSpinner();
+    }
+
+    public void shutdown() {
+        executor.shutdownNow();
+    }
+
+    private int dp(int v) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    private Button makeButton(String text, String bgHex) {
+        Button b = new Button(ctx);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.parseColor(bgHex));
+        b.setPadding(dp(11), dp(7), dp(11), dp(7));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        return b;
+    }
+
+    private void buildUi() {
+        // 1. Connection Tabs Bar
+        HorizontalScrollView tabScroll = new HorizontalScrollView(ctx);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        connTabBar = new LinearLayout(ctx);
+        connTabBar.setOrientation(HORIZONTAL);
+        connTabBar.setGravity(Gravity.CENTER_VERTICAL);
+        tabScroll.addView(connTabBar);
+        addView(tabScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 2. Connection Picker & Action Toolbar
+        LinearLayout toolbar = new LinearLayout(ctx);
+        toolbar.setOrientation(HORIZONTAL);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(0, dp(6), 0, dp(6));
+
+        connSpinner = new Spinner(ctx);
+        connSpinner.setBackgroundColor(Color.parseColor("#1E2433"));
+        connSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (suppressingSpinner) return;
+                ConnTabState tab = currentTab();
+                tab.selectedConnIndex = position;
+                if (position >= 0 && position < sqlConnections.size()) {
+                    tab.title = sqlConnections.get(position).name;
+                    refreshConnTabs();
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        toolbar.addView(connSpinner, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View sp1 = new View(ctx);
+        toolbar.addView(sp1, new LayoutParams(dp(6), 1));
+
+        Button btnAddDb = makeButton("+ DB", "#1F2937");
+        btnAddDb.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAddConnectionDialog();
+            }
+        });
+        toolbar.addView(btnAddDb);
+
+        View sp2 = new View(ctx);
+        toolbar.addView(sp2, new LayoutParams(dp(4), 1));
+
+        Button btnDelDb = makeButton("- DB", "#7F1D1D");
+        btnDelDb.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmRemoveConnection();
+            }
+        });
+        toolbar.addView(btnDelDb);
+
+        View sp3 = new View(ctx);
+        toolbar.addView(sp3, new LayoutParams(dp(6), 1));
+
+        Button btnExec = makeButton("▶ Execute", "#059669");
+        btnExec.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onExecuteClicked();
+            }
+        });
+        toolbar.addView(btnExec);
+
+        addView(toolbar);
+
+        // 3. Colored SQL Editor
+        sqlEditor = new EditText(ctx);
+        sqlEditor.setBackgroundColor(Color.parseColor("#0B0D11"));
+        sqlEditor.setTextColor(Color.parseColor("#E5E7EB"));
+        sqlEditor.setHintTextColor(Color.parseColor("#6B7280"));
+        sqlEditor.setHint("Write SQL here... (Select text to run selection, or leave unselected to run all)");
+        sqlEditor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        sqlEditor.setTypeface(Typeface.MONOSPACE);
+        sqlEditor.setGravity(Gravity.TOP | Gravity.START);
+        sqlEditor.setPadding(dp(10), dp(10), dp(10), dp(10));
+        sqlEditor.setVerticalScrollBarEnabled(true);
+        sqlEditor.setSingleLine(false);
+        sqlEditor.setText(currentTab().sqlText);
+        SqlSyntaxHighlighter.attach(sqlEditor);
+
+        addView(sqlEditor, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.9f));
+
+        // 4. Result Tabs Bar + Copy CSV / Copy Text
+        LinearLayout resHeader = new LinearLayout(ctx);
+        resHeader.setOrientation(HORIZONTAL);
+        resHeader.setGravity(Gravity.CENTER_VERTICAL);
+        resHeader.setPadding(0, dp(6), 0, dp(4));
+
+        HorizontalScrollView resTabScroll = new HorizontalScrollView(ctx);
+        resTabScroll.setHorizontalScrollBarEnabled(false);
+        resultTabBar = new LinearLayout(ctx);
+        resultTabBar.setOrientation(HORIZONTAL);
+        resTabScroll.addView(resultTabBar);
+        resHeader.addView(resTabScroll, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        resultActionBar = new LinearLayout(ctx);
+        resultActionBar.setOrientation(HORIZONTAL);
+
+        Button btnCopyCsv = makeButton("Copy CSV", "#374151");
+        btnCopyCsv.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyActiveResult(true);
+            }
+        });
+        resultActionBar.addView(btnCopyCsv);
+
+        View sp4 = new View(ctx);
+        resultActionBar.addView(sp4, new LayoutParams(dp(4), 1));
+
+        Button btnCopyText = makeButton("Copy Text", "#374151");
+        btnCopyText.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyActiveResult(false);
+            }
+        });
+        resultActionBar.addView(btnCopyText);
+
+        resHeader.addView(resultActionBar);
+        addView(resHeader);
+
+        // 5. Result Summary + Scrollable 2D Table
+        resultSummaryView = new TextView(ctx);
+        resultSummaryView.setText("No query executed yet.");
+        resultSummaryView.setTextColor(Color.parseColor("#9CA3AF"));
+        resultSummaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        resultSummaryView.setPadding(dp(4), dp(2), dp(4), dp(4));
+        addView(resultSummaryView);
+
+        ScrollView vScroll = new ScrollView(ctx);
+        vScroll.setBackgroundColor(Color.parseColor("#0B0D11"));
+        HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
+        resultTable = new TableLayout(ctx);
+        resultTable.setPadding(dp(6), dp(6), dp(6), dp(6));
+        hScroll.addView(resultTable);
+        vScroll.addView(hScroll);
+
+        addView(vScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.1f));
+    }
+
+    private ConnTabState currentTab() {
+        if (activeConnTabIndex < 0 || activeConnTabIndex >= connTabs.size()) {
+            activeConnTabIndex = 0;
+        }
+        return connTabs.get(activeConnTabIndex);
+    }
+
+    private void saveCurrentEditorToTab() {
+        if (sqlEditor != null) {
+            currentTab().sqlText = sqlEditor.getText().toString();
+        }
+    }
+
+    private void refreshAll() {
+        refreshConnTabs();
+        refreshSpinner();
+        refreshResultTabs();
+        refreshResultTable();
+    }
+
+    private void refreshConnTabs() {
+        connTabBar.removeAllViews();
+        for (int i = 0; i < connTabs.size(); i++) {
+            final int idx = i;
+            ConnTabState tab = connTabs.get(i);
+            boolean active = (i == activeConnTabIndex);
+
+            LinearLayout pill = new LinearLayout(ctx);
+            pill.setOrientation(HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setBackgroundColor(Color.parseColor(active ? "#2563EB" : "#1F2937"));
+            pill.setPadding(dp(10), dp(6), dp(8), dp(6));
+
+            TextView tv = new TextView(ctx);
+            tv.setText(tab.title);
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tv.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+            tv.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (idx == activeConnTabIndex) return;
+                    saveCurrentEditorToTab();
+                    activeConnTabIndex = idx;
+                    sqlEditor.setText(currentTab().sqlText);
+                    refreshAll();
+                }
+            });
+            pill.addView(tv);
+
+            if (connTabs.size() > 1) {
+                TextView close = new TextView(ctx);
+                close.setText("  ×");
+                close.setTextColor(Color.parseColor("#E5E7EB"));
+                close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                close.setTypeface(null, Typeface.BOLD);
+                close.setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        saveCurrentEditorToTab();
+                        connTabs.remove(idx);
+                        if (activeConnTabIndex >= connTabs.size()) {
+                            activeConnTabIndex = connTabs.size() - 1;
+                        }
+                        sqlEditor.setText(currentTab().sqlText);
+                        refreshAll();
+                    }
+                });
+                pill.addView(close);
+            }
+
+            LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(6);
+            connTabBar.addView(pill, lp);
+        }
+
+        Button btnNewTab = makeButton("+ Tab", "#374151");
+        btnNewTab.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                saveCurrentEditorToTab();
+                ConnTabState nt = new ConnTabState();
+                nt.title = "Query " + (connTabs.size() + 1);
+                connTabs.add(nt);
+                activeConnTabIndex = connTabs.size() - 1;
+                sqlEditor.setText(nt.sqlText);
+                refreshAll();
+            }
+        });
+        connTabBar.addView(btnNewTab);
+    }
+
+    private void refreshSpinner() {
+        suppressingSpinner = true;
+        try {
+            List<String> labels = new ArrayList<>();
+            if (sqlConnections.isEmpty()) {
+                labels.add("(No SQL connections — tap + DB or Import .stvault)");
+            } else {
+                for (TunnelModels.SqlConfig c : sqlConnections) {
+                    labels.add(c.name + " [" + c.summary() + "]");
+                }
+            }
+            ArrayAdapter<String> ad = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, labels);
+            ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            connSpinner.setAdapter(ad);
+
+            ConnTabState tab = currentTab();
+            if (!sqlConnections.isEmpty()) {
+                if (tab.selectedConnIndex < 0 || tab.selectedConnIndex >= sqlConnections.size()) {
+                    tab.selectedConnIndex = 0;
+                }
+                connSpinner.setSelection(tab.selectedConnIndex);
+                tab.title = sqlConnections.get(tab.selectedConnIndex).name;
+                refreshConnTabs();
+            }
+        } finally {
+            suppressingSpinner = false;
+        }
+    }
+
+    private void refreshResultTabs() {
+        resultTabBar.removeAllViews();
+        final ConnTabState tab = currentTab();
+        for (int i = 0; i < tab.results.size(); i++) {
+            final int idx = i;
+            QueryResultTab rt = tab.results.get(i);
+            boolean active = (i == tab.activeResultIndex);
+
+            LinearLayout pill = new LinearLayout(ctx);
+            pill.setOrientation(HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setBackgroundColor(Color.parseColor(active ? "#4F46E5" : "#1F2937"));
+            pill.setPadding(dp(10), dp(5), dp(8), dp(5));
+
+            TextView tv = new TextView(ctx);
+            tv.setText(rt.title);
+            tv.setTextColor(rt.isError ? Color.parseColor("#FCA5A5") : Color.WHITE);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tv.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+            tv.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    tab.activeResultIndex = idx;
+                    refreshResultTabs();
+                    refreshResultTable();
+                }
+            });
+            pill.addView(tv);
+
+            TextView close = new TextView(ctx);
+            close.setText("  ×");
+            close.setTextColor(Color.parseColor("#D1D5DB"));
+            close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            close.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    tab.results.remove(idx);
+                    if (tab.activeResultIndex >= tab.results.size()) {
+                        tab.activeResultIndex = Math.max(0, tab.results.size() - 1);
+                    }
+                    refreshResultTabs();
+                    refreshResultTable();
+                }
+            });
+            pill.addView(close);
+
+            LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(6);
+            resultTabBar.addView(pill, lp);
+        }
+    }
+
+    private void refreshResultTable() {
+        resultTable.removeAllViews();
+        ConnTabState tab = currentTab();
+        if (tab.results.isEmpty()) {
+            resultSummaryView.setText("No query executed yet.");
+            resultSummaryView.setTextColor(Color.parseColor("#9CA3AF"));
+            return;
+        }
+        if (tab.activeResultIndex < 0 || tab.activeResultIndex >= tab.results.size()) {
+            tab.activeResultIndex = 0;
+        }
+        QueryResultTab rt = tab.results.get(tab.activeResultIndex);
+        resultSummaryView.setText(rt.summary);
+        resultSummaryView.setTextColor(Color.parseColor(rt.isError ? "#F87171" : "#34D399"));
+
+        if (rt.columns.isEmpty()) return;
+
+        TableRow header = new TableRow(ctx);
+        header.setBackgroundColor(Color.parseColor("#1E293B"));
+        for (String col : rt.columns) {
+            TextView tv = makeCell(col, true, "#93C5FD");
+            header.addView(tv);
+        }
+        resultTable.addView(header);
+
+        for (int r = 0; r < rt.rows.size(); r++) {
+            TableRow tr = new TableRow(ctx);
+            tr.setBackgroundColor(Color.parseColor(r % 2 == 0 ? "#111318" : "#161A22"));
+            List<String> rowVals = rt.rows.get(r);
+            for (String val : rowVals) {
+                tr.addView(makeCell(val, false, "#E5E7EB"));
+            }
+            resultTable.addView(tr);
+        }
+    }
+
+    private TextView makeCell(String text, boolean bold, String colorHex) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(Color.parseColor(colorHex));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTypeface(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
+        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        return tv;
+    }
+
+    private void onExecuteClicked() {
+        if (sqlConnections.isEmpty()) {
+            Toast.makeText(ctx, "Add or import a DB connection first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ConnTabState tab = currentTab();
+        if (tab.selectedConnIndex < 0 || tab.selectedConnIndex >= sqlConnections.size()) {
+            Toast.makeText(ctx, "Select a valid DB connection.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final TunnelModels.SqlConfig cfg = sqlConnections.get(tab.selectedConnIndex);
+
+        int selStart = Math.max(0, sqlEditor.getSelectionStart());
+        int selEnd = Math.max(0, sqlEditor.getSelectionEnd());
+        if (selStart > selEnd) {
+            int tmp = selStart;
+            selStart = selEnd;
+            selEnd = tmp;
+        }
+        String fullText = sqlEditor.getText().toString();
+        String targetSql = (selStart != selEnd) ? fullText.substring(selStart, selEnd) : fullText;
+
+        final List<String> statements = SqlSafetyChecker.splitStatements(targetSql);
+        if (statements.isEmpty()) {
+            Toast.makeText(ctx, "No SQL statement to execute.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        String danger = SqlSafetyChecker.findDangerousReason(statements);
+        if (danger != null) {
+            new AlertDialog.Builder(ctx)
+                    .setTitle("Dangerous SQL Warning")
+                    .setMessage(danger + "\n\nAre you sure you want to execute?")
+                    .setPositiveButton("Yes, Execute", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            executeStatements(cfg, statements);
+                        }
+                    })
+                    .setNegativeButton("No", null)
+                    .show();
+        } else {
+            executeStatements(cfg, statements);
+        }
+    }
+
+    private void executeStatements(final TunnelModels.SqlConfig cfg, final List<String> statements) {
+        final ConnTabState targetTab = currentTab();
+        resultSummaryView.setText("Executing " + statements.size() + " statement(s)...");
+        resultSummaryView.setTextColor(Color.parseColor("#FBBF24"));
+
+        executor.submit(new Runnable() {
+            @Override
+            public void run() {
+                final List<QueryResultTab> newResults = new ArrayList<>();
+                try {
+                    String url;
+                    if ("PostgreSQL".equalsIgnoreCase(cfg.dbType)) {
+                        Class.forName("org.postgresql.Driver");
+                        url = "jdbc:postgresql://" + cfg.host + ":" + cfg.port + "/"
+                                + (cfg.database == null ? "" : cfg.database)
+                                + "?connectTimeout=10&socketTimeout=30";
+                    } else {
+                        Class.forName("com.mysql.jdbc.Driver");
+                        url = "jdbc:mysql://" + cfg.host + ":" + cfg.port + "/"
+                                + (cfg.database == null ? "" : cfg.database)
+                                + "?useSSL=false&connectTimeout=10000&socketTimeout=30000&characterEncoding=UTF-8";
+                    }
+
+                    try (Connection conn = DriverManager.getConnection(url, cfg.user, cfg.pass);
+                         Statement stmt = conn.createStatement()) {
+
+                        for (int i = 0; i < statements.size(); i++) {
+                            String sql = statements.get(i);
+                            QueryResultTab rt = new QueryResultTab();
+                            rt.title = "Result " + (targetTab.results.size() + newResults.size() + 1);
+                            long t0 = System.nanoTime();
+                            try {
+                                boolean hasRs = stmt.execute(sql);
+                                double secs = (System.nanoTime() - t0) / 1_000_000_000.0;
+                                if (hasRs) {
+                                    try (ResultSet rs = stmt.getResultSet()) {
+                                        ResultSetMetaData md = rs.getMetaData();
+                                        int cols = md.getColumnCount();
+                                        for (int c = 1; c <= cols; c++) {
+                                            rt.columns.add(md.getColumnLabel(c));
+                                        }
+                                        int count = 0;
+                                        while (rs.next()) {
+                                            count++;
+                                            if (rt.rows.size() < 1000) {
+                                                List<String> row = new ArrayList<>(cols);
+                                                for (int c = 1; c <= cols; c++) {
+                                                    String v = rs.getString(c);
+                                                    row.add(v != null ? v : "NULL");
+                                                }
+                                                rt.rows.add(row);
+                                            }
+                                        }
+                                        rt.summary = String.format(Locale.US,
+                                                "%d record(s) selected in %.3f seconds%s",
+                                                count, secs, count > 1000 ? " (showing first 1000)" : "");
+                                    }
+                                } else {
+                                    int upd = Math.max(0, stmt.getUpdateCount());
+                                    String verb = SqlSafetyChecker.detectVerb(sql);
+                                    String action;
+                                    if ("INSERT".equals(verb)) action = "inserted";
+                                    else if ("UPDATE".equals(verb)) action = "updated";
+                                    else if ("DELETE".equals(verb)) action = "deleted";
+                                    else action = "affected";
+                                    rt.summary = String.format(Locale.US,
+                                            "%d record(s) %s in %.3f seconds", upd, action, secs);
+                                }
+                            } catch (Exception qErr) {
+                                rt.isError = true;
+                                rt.summary = "SQL Error: " + (qErr.getMessage() != null ? qErr.getMessage() : qErr.toString());
+                            }
+                            newResults.add(rt);
+                        }
+                    }
+                } catch (Exception connErr) {
+                    QueryResultTab errTab = new QueryResultTab();
+                    errTab.title = "Error";
+                    errTab.isError = true;
+                    errTab.summary = "Connection Error: " + (connErr.getMessage() != null ? connErr.getMessage() : connErr.toString());
+                    newResults.add(errTab);
+                }
+
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        targetTab.results.addAll(newResults);
+                        targetTab.activeResultIndex = Math.max(0, targetTab.results.size() - 1);
+                        refreshResultTabs();
+                        refreshResultTable();
+                    }
+                });
+            }
+        });
+    }
+
+    private void copyActiveResult(boolean asCsv) {
+        ConnTabState tab = currentTab();
+        if (tab.results.isEmpty() || tab.activeResultIndex >= tab.results.size()) {
+            Toast.makeText(ctx, "No result to copy.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        QueryResultTab rt = tab.results.get(tab.activeResultIndex);
+        if (rt.columns.isEmpty()) {
+            copyToClipboard(rt.summary);
+            Toast.makeText(ctx, "Copied summary to clipboard.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        if (asCsv) {
+            appendCsvRow(sb, rt.columns);
+            for (List<String> row : rt.rows) {
+                appendCsvRow(sb, row);
+            }
+        } else {
+            appendTsvRow(sb, rt.columns);
+            for (List<String> row : rt.rows) {
+                appendTsvRow(sb, row);
+            }
+        }
+        copyToClipboard(sb.toString());
+        Toast.makeText(ctx, asCsv ? "Copied CSV to clipboard." : "Copied text to clipboard.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void appendCsvRow(StringBuilder sb, List<String> vals) {
+        for (int i = 0; i < vals.size(); i++) {
+            if (i > 0) sb.append(',');
+            String v = vals.get(i).replace("\"", "\"\"");
+            sb.append('"').append(v).append('"');
+        }
+        sb.append('\n');
+    }
+
+    private void appendTsvRow(StringBuilder sb, List<String> vals) {
+        for (int i = 0; i < vals.size(); i++) {
+            if (i > 0) sb.append('\t');
+            sb.append(vals.get(i));
+        }
+        sb.append('\n');
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("Superterm SQL", text));
+        }
+    }
+
+    private void showAddConnectionDialog() {
+        ScrollView sv = new ScrollView(ctx);
+        LinearLayout layout = new LinearLayout(ctx);
+        layout.setOrientation(VERTICAL);
+        layout.setPadding(dp(16), dp(12), dp(16), dp(8));
+
+        TextView lblType = new TextView(ctx);
+        lblType.setText("Database Type");
+        layout.addView(lblType);
+
+        final Spinner spType = new Spinner(ctx);
+        ArrayAdapter<String> typeAd = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, new String[]{"MySQL", "PostgreSQL"});
+        typeAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spType.setAdapter(typeAd);
+        layout.addView(spType);
+
+        final EditText edName = addField(layout, "Connection Name", "Local DB");
+        final EditText edHost = addField(layout, "Host", "127.0.0.1");
+        final EditText edPort = addField(layout, "Port", "3306");
+        final EditText edUser = addField(layout, "Username", "root");
+        final EditText edPass = addField(layout, "Password", "");
+        edPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText edDb = addField(layout, "Database", "");
+
+        spType.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                String p = edPort.getText().toString().trim();
+                if (position == 1 && ("3306".equals(p) || p.isEmpty())) edPort.setText("5432");
+                else if (position == 0 && ("5432".equals(p) || p.isEmpty())) edPort.setText("3306");
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        sv.addView(layout);
+
+        new AlertDialog.Builder(ctx)
+                .setTitle("Add SQL Connection")
+                .setView(sv)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            TunnelModels.SqlConfig c = new TunnelModels.SqlConfig();
+                            c.id = UUID.randomUUID().toString();
+                            c.dbType = spType.getSelectedItem().toString();
+                            c.name = edName.getText().toString().trim();
+                            if (c.name.isEmpty()) c.name = c.dbType;
+                            c.host = edHost.getText().toString().trim();
+                            c.port = Integer.parseInt(edPort.getText().toString().trim());
+                            c.user = edUser.getText().toString().trim();
+                            c.pass = edPass.getText().toString();
+                            c.database = edDb.getText().toString().trim();
+                            sqlConnections.add(c);
+                            currentTab().selectedConnIndex = sqlConnections.size() - 1;
+                            refreshSpinner();
+                            saveCallback.onSqlConnectionsChanged();
+                        } catch (Exception e) {
+                            Toast.makeText(ctx, "Invalid input: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void confirmRemoveConnection() {
+        if (sqlConnections.isEmpty()) return;
+        final int idx = currentTab().selectedConnIndex;
+        if (idx < 0 || idx >= sqlConnections.size()) return;
+        final TunnelModels.SqlConfig target = sqlConnections.get(idx);
+
+        new AlertDialog.Builder(ctx)
+                .setTitle("Remove Connection")
+                .setMessage("Remove '" + target.name + "' (" + target.summary() + ")?")
+                .setPositiveButton("Remove", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        sqlConnections.remove(idx);
+                        currentTab().selectedConnIndex = 0;
+                        refreshSpinner();
+                        saveCallback.onSqlConnectionsChanged();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private EditText addField(LinearLayout parent, String label, String defVal) {
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setPadding(0, dp(6), 0, 0);
+        parent.addView(tv);
+        EditText et = new EditText(ctx);
+        et.setText(defVal);
+        et.setSingleLine(true);
+        parent.addView(et);
+        return et;
+    }
+}
