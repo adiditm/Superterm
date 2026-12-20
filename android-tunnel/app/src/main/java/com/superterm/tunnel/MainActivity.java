@@ -81,8 +81,10 @@ public class MainActivity extends Activity {
     private TextView logView;
     private ScrollView logScrollView;
     private LinearLayout tunnelPane;
+    private TerminalView terminalView;
     private SqlClientView sqlClientView;
     private Button btnModeTunnels;
+    private Button btnModeTerm;
     private Button btnModeSql;
 
     private Uri pendingPickedUri;
@@ -101,6 +103,18 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             refreshUi();
+                        }
+                    });
+                }
+
+                @Override
+                public void onHostConnected(final TunnelModels.HostProfile profile) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (terminalView != null) {
+                                terminalView.openTabForHost(profile);
+                            }
                         }
                     });
                 }
@@ -178,7 +192,7 @@ public class MainActivity extends Activity {
 
         root.addView(header);
 
-        // Mode switcher: Tunnels | SQL Client
+        // Mode switcher: Tunnels | Terminal | SQL Client
         LinearLayout modeBar = new LinearLayout(this);
         modeBar.setOrientation(LinearLayout.HORIZONTAL);
         modeBar.setPadding(0, 0, 0, dp(8));
@@ -187,19 +201,31 @@ public class MainActivity extends Activity {
         btnModeTunnels.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                switchMode(true);
+                switchMode(0);
             }
         });
         modeBar.addView(btnModeTunnels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        View spMode = new View(this);
-        modeBar.addView(spMode, new LinearLayout.LayoutParams(dp(8), 1));
+        View spMode1 = new View(this);
+        modeBar.addView(spMode1, new LinearLayout.LayoutParams(dp(6), 1));
+
+        btnModeTerm = makeButton("Terminal (0)", "#1F2937");
+        btnModeTerm.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchMode(1);
+            }
+        });
+        modeBar.addView(btnModeTerm, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View spMode2 = new View(this);
+        modeBar.addView(spMode2, new LinearLayout.LayoutParams(dp(6), 1));
 
         btnModeSql = makeButton("SQL Client", "#1F2937");
         btnModeSql.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                switchMode(false);
+                switchMode(2);
             }
         });
         modeBar.addView(btnModeSql, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -264,6 +290,37 @@ public class MainActivity extends Activity {
         root.addView(tunnelPane, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Terminal Pane
+        terminalView = new TerminalView(this, new TerminalView.HostProvider() {
+            @Override
+            public TunnelService getTunnelService() {
+                return bound ? tunnelService : null;
+            }
+
+            @Override
+            public List<TunnelModels.HostProfile> getConnectedHosts() {
+                List<TunnelModels.HostProfile> list = new ArrayList<>();
+                if (bound && tunnelService != null) {
+                    for (TunnelModels.HostProfile p : profiles) {
+                        if (tunnelService.getHostState(p.id).status == TunnelService.Status.LIVE) {
+                            list.add(p);
+                        }
+                    }
+                }
+                return list;
+            }
+
+            @Override
+            public void onTerminalCountChanged(int count) {
+                if (btnModeTerm != null) {
+                    btnModeTerm.setText("Terminal (" + count + ")");
+                }
+            }
+        });
+        terminalView.setVisibility(View.GONE);
+        root.addView(terminalView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         // SQL Client Pane
         sqlClientView = new SqlClientView(this, sqlConnections, new SqlClientView.VaultSaveCallback() {
             @Override
@@ -311,18 +368,23 @@ public class MainActivity extends Activity {
         bindService(svcIntent, serviceConn, Context.BIND_AUTO_CREATE);
     }
 
-    private void switchMode(boolean showTunnels) {
-        tunnelPane.setVisibility(showTunnels ? View.VISIBLE : View.GONE);
-        sqlClientView.setVisibility(showTunnels ? View.GONE : View.VISIBLE);
-        btnModeTunnels.setBackgroundColor(Color.parseColor(showTunnels ? "#2563EB" : "#1F2937"));
-        btnModeSql.setBackgroundColor(Color.parseColor(showTunnels ? "#1F2937" : "#2563EB"));
-        if (!showTunnels && sqlClientView != null) {
+    private void switchMode(int mode) {
+        tunnelPane.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
+        terminalView.setVisibility(mode == 1 ? View.VISIBLE : View.GONE);
+        sqlClientView.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
+        btnModeTunnels.setBackgroundColor(Color.parseColor(mode == 0 ? "#2563EB" : "#1F2937"));
+        btnModeTerm.setBackgroundColor(Color.parseColor(mode == 1 ? "#2563EB" : "#1F2937"));
+        btnModeSql.setBackgroundColor(Color.parseColor(mode == 2 ? "#2563EB" : "#1F2937"));
+        if (mode == 2 && sqlClientView != null) {
             sqlClientView.onConnectionsReloaded();
         }
     }
 
     @Override
     protected void onDestroy() {
+        if (terminalView != null) {
+            terminalView.shutdown();
+        }
         if (sqlClientView != null) {
             sqlClientView.shutdown();
         }

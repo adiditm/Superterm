@@ -10,10 +10,14 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 
+import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
 
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,6 +51,52 @@ public class TunnelService extends Service {
 
     public interface Listener {
         void onStateChanged();
+        void onHostConnected(TunnelModels.HostProfile profile);
+    }
+
+    public interface ShellListener {
+        void onOutput(String text);
+        void onClosed(String reason);
+    }
+
+    public static class ShellHandle {
+        private final ChannelShell channel;
+        private final OutputStream out;
+        private final ExecutorService executor;
+        private volatile boolean closed = false;
+
+        ShellHandle(ChannelShell channel, OutputStream out, ExecutorService executor) {
+            this.channel = channel;
+            this.out = out;
+            this.executor = executor;
+        }
+
+        public void write(final byte[] bytes) {
+            if (closed || bytes == null) return;
+            executor.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        out.write(bytes);
+                        out.flush();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
+        public void close() {
+            closed = true;
+            executor.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        channel.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
     }
 
     private static final int NOTIF_ID = 1001;
@@ -168,6 +218,62 @@ public class TunnelService extends Service {
         }
     }
 
+    private void notifyHostConnected(TunnelModels.HostProfile profile) {
+        Listener l = this.listener;
+        if (l != null) {
+            l.onHostConnected(profile);
+        }
+    }
+
+    public void openShell(final String profileId, final ShellListener shellListener, final ShellReadyCallback readyCallback) {
+        final ConnState hst = hostStates.get(profileId);
+        if (hst == null || hst.status != Status.LIVE || hst.session == null || !hst.session.isConnected()) {
+            shellListener.onClosed("Host is not connected.");
+            return;
+        }
+        final Session session = hst.session;
+        executor.submit(new Runnable() {
+            @Override
+            public void run() {
+                ChannelShell ch = null;
+                try {
+                    ch = (ChannelShell) session.openChannel("shell");
+                    ch.setPty(true);
+                    ch.setPtyType("vt100");
+                    ch.setPtySize(100, 32, 0, 0);
+                    InputStream in = ch.getInputStream();
+                    OutputStream out = ch.getOutputStream();
+                    ch.connect(10000);
+
+                    ShellHandle handle = new ShellHandle(ch, out, executor);
+                    readyCallback.onReady(handle);
+
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (n > 0) {
+                            shellListener.onOutput(new String(buf, 0, n, StandardCharsets.UTF_8));
+                        }
+                    }
+                    shellListener.onClosed("Shell closed.");
+                } catch (Throwable e) {
+                    shellListener.onClosed("Shell error: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
+                } finally {
+                    if (ch != null && ch.isConnected()) {
+                        try {
+                            ch.disconnect();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    public interface ShellReadyCallback {
+        void onReady(ShellHandle handle);
+    }
+
     public void connectHost(final TunnelModels.HostProfile profile, final boolean startAutoTunnels) {
         connectHostInternal(profile, startAutoTunnels, null);
     }
@@ -266,6 +372,7 @@ public class TunnelService extends Service {
                     log("CONNECTED [" + profile.name + "]");
                     updateNotification();
                     notifyListener();
+                    notifyHostConnected(profile);
 
                     if (singleTunnelAfterConnect != null) {
                         activateTunnelOnSession(profile, singleTunnelAfterConnect, session);
