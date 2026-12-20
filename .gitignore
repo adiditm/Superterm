@@ -16,3 +16,6 @@ shell-debug.log
 .DS_Store
 Thumbs.db
 /dist/
+android-tunnel/.gradle/
+android-tunnel/build/
+android-tunnel/app/build/

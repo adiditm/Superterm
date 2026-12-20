@@ -1,0 +1,36 @@
+name: Build Superterm Tunnel (Android KitKat 4.4 / API 19)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'android-tunnel/**'
+      - '.github/workflows/build-android-kitkat.yml'
+  workflow_dispatch:
+
+jobs:
+  build-android-kitkat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Build KitKat 4.4 (API 19) Release APK
+        working-directory: android-tunnel
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename APK
+        run: cp android-tunnel/app/build/outputs/apk/release/app-release.apk SupertermTunnel-kitkat-4.4.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SupertermTunnel-kitkat-4.4
+          path: SupertermTunnel-kitkat-4.4.apk

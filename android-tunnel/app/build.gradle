@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.superterm.tunnel'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.superterm.tunnel"
+        minSdk 19
+        targetSdk 28
+        versionCode 1
+        versionName "0.1.0"
+        multiDexEnabled true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/LICENSE*',
+                'META-INF/NOTICE*',
+                'META-INF/VERSIONS.list',
+                'META-INF/DEPENDENCIES'
+            ]
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.multidex:multidex:2.0.1'
+    implementation 'com.github.mwiede:jsch:0.2.18'
+    implementation 'org.bouncycastle:bcprov-jdk15to18:1.78.1'
+}
