@@ -39,7 +39,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
@@ -69,6 +71,7 @@ public class MainActivity extends Activity {
     private final List<TunnelModels.HostProfile> profiles = new ArrayList<>();
     private final List<TunnelModels.SqlConfig> sqlConnections = new ArrayList<>();
     private final List<ListRow> rows = new ArrayList<>();
+    private final Set<String> collapsedHostIds = new HashSet<>();
 
     private TunnelService tunnelService;
     private boolean bound = false;
@@ -337,8 +340,10 @@ public class MainActivity extends Activity {
         for (TunnelModels.HostProfile p : profiles) {
             if (p.host == null || p.host.trim().isEmpty()) continue;
             rows.add(new ListRow(p));
-            for (TunnelModels.TunnelConfig t : p.tunnels) {
-                rows.add(new ListRow(p, t));
+            if (!collapsedHostIds.contains(p.id)) {
+                for (TunnelModels.TunnelConfig t : p.tunnels) {
+                    rows.add(new ListRow(p, t));
+                }
             }
         }
         refreshUi();
@@ -630,6 +635,7 @@ public class MainActivity extends Activity {
                             t.remotePort = Integer.parseInt(edRemotePort.getText().toString().trim());
                             t.autoStart = true;
                             host.tunnels.add(t);
+                            collapsedHostIds.remove(host.id);
                             saveCurrentProfilesAsVault();
                             rebuildRows();
                         } catch (Exception e) {
@@ -732,9 +738,22 @@ public class MainActivity extends Activity {
 
             LinearLayout info = new LinearLayout(MainActivity.this);
             info.setOrientation(LinearLayout.VERTICAL);
+            final boolean isCollapsed = collapsedHostIds.contains(p.id);
+            info.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (collapsedHostIds.contains(p.id)) {
+                        collapsedHostIds.remove(p.id);
+                    } else {
+                        collapsedHostIds.add(p.id);
+                    }
+                    rebuildRows();
+                }
+            });
 
             TextView tvTitle = new TextView(MainActivity.this);
-            tvTitle.setText("HOST: " + p.name + "  [" + p.folder + "]");
+            String arrow = p.tunnels.isEmpty() ? "• " : (isCollapsed ? "▶ " : "▼ ");
+            tvTitle.setText(arrow + "HOST: " + p.name + "  [" + p.folder + "]");
             tvTitle.setTextColor(Color.parseColor("#FFFFFF"));
             tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
             tvTitle.setTypeface(null, Typeface.BOLD);
