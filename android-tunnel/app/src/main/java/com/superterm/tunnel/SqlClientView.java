@@ -9,9 +9,12 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -73,7 +76,7 @@ public class SqlClientView extends LinearLayout {
 
     private LinearLayout connTabBar;
     private Spinner connSpinner;
-    private EditText sqlEditor;
+    private SqlEditText sqlEditor;
     private LinearLayout resultTabBar;
     private TextView resultSummaryView;
     private LinearLayout resultActionBar;
@@ -217,8 +220,8 @@ public class SqlClientView extends LinearLayout {
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(VERTICAL);
 
-        // 3. Colored SQL Editor (guaranteed min height + internal scroll)
-        sqlEditor = new EditText(ctx);
+        // 3. Colored SQL Editor (guaranteed min height + internal scroll + preserves selection on keyboard hide)
+        sqlEditor = new SqlEditText(ctx);
         sqlEditor.setBackgroundColor(Color.parseColor("#0B0D11"));
         sqlEditor.setTextColor(Color.parseColor("#E5E7EB"));
         sqlEditor.setHintTextColor(Color.parseColor("#6B7280"));
@@ -547,6 +550,85 @@ public class SqlClientView extends LinearLayout {
         return tv;
     }
 
+    private class SqlEditText extends EditText {
+        int preservedStart = -1;
+        int preservedEnd = -1;
+        private long preserveWindowUntilMs = 0L;
+        private boolean restoring = false;
+
+        SqlEditText(Context context) {
+            super(context);
+        }
+
+        boolean hasPreservedSelection() {
+            int len = getText() != null ? getText().length() : 0;
+            return preservedStart >= 0 && preservedEnd > preservedStart && preservedEnd <= len;
+        }
+
+        void clearPreservedSelection() {
+            preservedStart = -1;
+            preservedEnd = -1;
+        }
+
+        @Override
+        public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (keyCode == KeyEvent.KEYCODE_BACK && hasPreservedSelection()) {
+                preserveWindowUntilMs = SystemClock.uptimeMillis() + 800L;
+            }
+            return super.onKeyPreIme(keyCode, event);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                preserveWindowUntilMs = 0L;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            // Soft keyboard closed -> window grew taller; keep selection alive if we had one
+            if (oldh > 0 && h > oldh + dp(40) && hasPreservedSelection()) {
+                preserveWindowUntilMs = SystemClock.uptimeMillis() + 800L;
+                restoreSelectionSoon();
+            }
+        }
+
+        @Override
+        protected void onSelectionChanged(int selStart, int selEnd) {
+            super.onSelectionChanged(selStart, selEnd);
+            if (restoring) return;
+            int a = Math.min(selStart, selEnd);
+            int b = Math.max(selStart, selEnd);
+            if (a != b) {
+                preservedStart = a;
+                preservedEnd = b;
+            } else if (SystemClock.uptimeMillis() <= preserveWindowUntilMs && hasPreservedSelection()) {
+                restoreSelectionSoon();
+            } else {
+                clearPreservedSelection();
+            }
+        }
+
+        private void restoreSelectionSoon() {
+            post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!hasPreservedSelection()) return;
+                    restoring = true;
+                    try {
+                        requestFocus();
+                        setSelection(preservedStart, preservedEnd);
+                    } finally {
+                        restoring = false;
+                    }
+                }
+            });
+        }
+    }
+
     private class ResultGridAdapter extends android.widget.BaseAdapter {
         private QueryResultTab data;
 
@@ -611,6 +693,10 @@ public class SqlClientView extends LinearLayout {
             int tmp = selStart;
             selStart = selEnd;
             selEnd = tmp;
+        }
+        if (selStart == selEnd && sqlEditor.hasPreservedSelection()) {
+            selStart = sqlEditor.preservedStart;
+            selEnd = sqlEditor.preservedEnd;
         }
         String fullText = sqlEditor.getText().toString();
         String targetSql = (selStart != selEnd) ? fullText.substring(selStart, selEnd) : fullText;
