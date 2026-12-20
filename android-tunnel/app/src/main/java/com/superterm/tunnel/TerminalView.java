@@ -216,6 +216,20 @@ public class TerminalView extends LinearLayout {
         addKeyBtn(keyBar, "F9", new byte[]{27, '[', '2', '0', '~'});
         addKeyBtn(keyBar, "F10", new byte[]{27, '[', '2', '1', '~'});
 
+        Button btnKbd = makeButton("Kbd", "#2563EB");
+        btnKbd.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                screenView.requestFocus();
+                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+                }
+            }
+        });
+        keyBar.addView(btnKbd);
+        keyBar.addView(makeSpacer(4));
+
         Button btnPaste = makeButton("Paste", "#374151");
         btnPaste.setOnClickListener(new OnClickListener() {
             @Override
@@ -532,12 +546,38 @@ public class TerminalView extends LinearLayout {
         public boolean onTouchEvent(MotionEvent event) {
             if (event.getAction() == MotionEvent.ACTION_UP) {
                 requestFocus();
-                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+                boolean sentMouse = false;
+                if (activeTabIndex >= 0 && activeTabIndex < tabs.size()) {
+                    VtScreen scr = tabs.get(activeTabIndex).screen;
+                    if (scr.isMouseEnabled() && charW > 0 && lineH > 0) {
+                        int col = Math.max(1, Math.min(scr.getCols(), (int) ((event.getX() - dp(4)) / charW) + 1));
+                        int row = Math.max(1, Math.min(scr.getRows(), (int) ((event.getY() - dp(4)) / lineH) + 1));
+                        sendMouseClick(col, row, scr.isSgrMouse());
+                        sentMouse = true;
+                    }
+                }
+                if (!sentMouse) {
+                    InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+                    }
                 }
             }
             return true;
+        }
+
+        private void sendMouseClick(int col, int row, boolean sgr) {
+            if (sgr) {
+                String seq = "\u001B[<0;" + col + ";" + row + "M\u001B[<0;" + col + ";" + row + "m";
+                sendBytes(seq.getBytes(StandardCharsets.US_ASCII));
+            } else {
+                int cx = Math.min(255, 32 + col);
+                int cy = Math.min(255, 32 + row);
+                sendBytes(new byte[]{
+                        27, '[', 'M', 32, (byte) cx, (byte) cy,
+                        27, '[', 'M', 35, (byte) cx, (byte) cy
+                });
+            }
         }
 
         @Override

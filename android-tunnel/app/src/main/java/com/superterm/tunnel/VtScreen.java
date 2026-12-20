@@ -64,6 +64,8 @@ public class VtScreen {
     private boolean reverse = false;
     private boolean decLineDrawing = false;
     private boolean appCursorKeys = false;
+    private boolean mouseEnabled = false;
+    private boolean sgrMouse = false;
 
     // Parser state
     private static final int ST_TEXT = 0;
@@ -90,6 +92,8 @@ public class VtScreen {
     public synchronized int getCurR() { return curR; }
     public synchronized int getCurC() { return curC; }
     public synchronized boolean isAppCursorKeys() { return appCursorKeys; }
+    public synchronized boolean isMouseEnabled() { return mouseEnabled; }
+    public synchronized boolean isSgrMouse() { return sgrMouse; }
     public synchronized char[][] getChars() { return chars; }
     public synchronized int[][] getFgs() { return fgs; }
     public synchronized int[][] getBgs() { return bgs; }
@@ -253,6 +257,8 @@ public class VtScreen {
         } else if (ch == 'c') {
             resetAttrs();
             appCursorKeys = false;
+            mouseEnabled = false;
+            sgrMouse = false;
             clearAll();
             state = ST_TEXT;
         } else {
@@ -280,6 +286,10 @@ public class VtScreen {
                 for (int code : p) {
                     if (code == 1) {
                         appCursorKeys = enable;
+                    } else if (code == 1000 || code == 1002 || code == 1003) {
+                        mouseEnabled = enable;
+                    } else if (code == 1006) {
+                        sgrMouse = enable;
                     } else if (code == 1049 || code == 1047 || code == 47) {
                         switchAltScreen(enable);
                     }
