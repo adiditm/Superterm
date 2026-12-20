@@ -28,13 +28,13 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -545,21 +545,29 @@ public class SqlClientView extends LinearLayout {
             public void run() {
                 final List<QueryResultTab> newResults = new ArrayList<>();
                 try {
-                    String url;
+                    Properties props = new Properties();
+                    props.setProperty("user", cfg.user != null ? cfg.user : "");
+                    props.setProperty("password", cfg.pass != null ? cfg.pass : "");
+
+                    Connection conn;
                     if ("PostgreSQL".equalsIgnoreCase(cfg.dbType)) {
-                        Class.forName("org.postgresql.Driver");
-                        url = "jdbc:postgresql://" + cfg.host + ":" + cfg.port + "/"
+                        String url = "jdbc:postgresql://" + cfg.host + ":" + cfg.port + "/"
                                 + (cfg.database == null ? "" : cfg.database)
-                                + "?connectTimeout=10&socketTimeout=30";
+                                + "?ssl=false&sslmode=disable&connectTimeout=10&socketTimeout=30";
+                        conn = new org.postgresql.Driver().connect(url, props);
                     } else {
-                        Class.forName("com.mysql.jdbc.Driver");
-                        url = "jdbc:mysql://" + cfg.host + ":" + cfg.port + "/"
+                        String url = "jdbc:mysql://" + cfg.host + ":" + cfg.port + "/"
                                 + (cfg.database == null ? "" : cfg.database)
                                 + "?useSSL=false&connectTimeout=10000&socketTimeout=30000&characterEncoding=UTF-8";
+                        conn = new com.mysql.jdbc.Driver().connect(url, props);
                     }
 
-                    try (Connection conn = DriverManager.getConnection(url, cfg.user, cfg.pass);
-                         Statement stmt = conn.createStatement()) {
+                    if (conn == null) {
+                        throw new IllegalStateException("JDBC driver returned null connection.");
+                    }
+
+                    try (Connection c = conn;
+                         Statement stmt = c.createStatement()) {
 
                         for (int i = 0; i < statements.size(); i++) {
                             String sql = statements.get(i);
@@ -573,16 +581,16 @@ public class SqlClientView extends LinearLayout {
                                     try (ResultSet rs = stmt.getResultSet()) {
                                         ResultSetMetaData md = rs.getMetaData();
                                         int cols = md.getColumnCount();
-                                        for (int c = 1; c <= cols; c++) {
-                                            rt.columns.add(md.getColumnLabel(c));
+                                        for (int col = 1; col <= cols; col++) {
+                                            rt.columns.add(md.getColumnLabel(col));
                                         }
                                         int count = 0;
                                         while (rs.next()) {
                                             count++;
                                             if (rt.rows.size() < 1000) {
                                                 List<String> row = new ArrayList<>(cols);
-                                                for (int c = 1; c <= cols; c++) {
-                                                    String v = rs.getString(c);
+                                                for (int col = 1; col <= cols; col++) {
+                                                    String v = rs.getString(col);
                                                     row.add(v != null ? v : "NULL");
                                                 }
                                                 rt.rows.add(row);
@@ -603,18 +611,22 @@ public class SqlClientView extends LinearLayout {
                                     rt.summary = String.format(Locale.US,
                                             "%d record(s) %s in %.3f seconds", upd, action, secs);
                                 }
-                            } catch (Exception qErr) {
+                            } catch (Throwable qErr) {
+                                android.util.Log.e("SupertermSQL", "Query error", qErr);
                                 rt.isError = true;
-                                rt.summary = "SQL Error: " + (qErr.getMessage() != null ? qErr.getMessage() : qErr.toString());
+                                rt.summary = "SQL Error (" + qErr.getClass().getSimpleName() + "): "
+                                        + (qErr.getMessage() != null ? qErr.getMessage() : qErr.toString());
                             }
                             newResults.add(rt);
                         }
                     }
-                } catch (Exception connErr) {
+                } catch (Throwable connErr) {
+                    android.util.Log.e("SupertermSQL", "Connection error", connErr);
                     QueryResultTab errTab = new QueryResultTab();
                     errTab.title = "Error";
                     errTab.isError = true;
-                    errTab.summary = "Connection Error: " + (connErr.getMessage() != null ? connErr.getMessage() : connErr.toString());
+                    errTab.summary = "Connection Error (" + connErr.getClass().getSimpleName() + "): "
+                            + (connErr.getMessage() != null ? connErr.getMessage() : connErr.toString());
                     newResults.add(errTab);
                 }
 
