@@ -42,14 +42,17 @@ jobs:
             org/postgresql/util/PGPropertyMaxResultBufferParser.class \
             org/postgresql/util/GT.class
 
-      - name: Build KitKat 4.4 (API 19) Release APK
+      - name: Build KitKat 4.4 (API 19) & Android 5+ (API 21) Release APKs
         working-directory: android-tunnel
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleKitkatRelease assembleAndroid5plusRelease --no-daemon
 
-      - name: Rename APK
-        run: cp android-tunnel/app/build/outputs/apk/release/app-release.apk SupertermTunnel-kitkat-4.4.apk
+      - name: Rename APKs
+        run: |
+          mkdir -p out-apks
+          cp android-tunnel/app/build/outputs/apk/kitkat/release/app-kitkat-release.apk out-apks/SupertermTunnel-kitkat-4.4.apk
+          cp android-tunnel/app/build/outputs/apk/android5plus/release/app-android5plus-release.apk out-apks/SupertermTunnel-android5plus.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SupertermTunnel-kitkat-4.4
-          path: SupertermTunnel-kitkat-4.4.apk
+          name: SupertermTunnel-android-apks
+          path: out-apks/*.apk

@@ -117,9 +117,16 @@ public class TerminalView extends LinearLayout {
                     public void run() {
                         tab.closed = true;
                         tab.handle = null;
-                        tab.screen.feed("\r\n[" + reason + "]\r\n");
-                        if (isActiveTab(tab)) {
+                        int idx = tabs.indexOf(tab);
+                        if (idx >= 0) {
+                            tabs.remove(idx);
+                            if (activeTabIndex >= tabs.size()) {
+                                activeTabIndex = tabs.size() - 1;
+                            }
+                            provider.onTerminalCountChanged(tabs.size());
+                            refreshTabs();
                             screenView.invalidate();
+                            Toast.makeText(ctx, tab.title + " closed (" + reason + ")", Toast.LENGTH_SHORT).show();
                         }
                     }
                 });
