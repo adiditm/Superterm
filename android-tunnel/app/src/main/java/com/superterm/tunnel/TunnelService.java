@@ -209,7 +209,12 @@ public class TunnelService extends Service {
 
                     Properties config = new Properties();
                     config.put("StrictHostKeyChecking", "no");
-                    config.put("PreferredAuthentications", "publickey,keyboard-interactive,password");
+                    config.put("GSSAPIAuthentication", "no");
+                    if ("private_key".equalsIgnoreCase(profile.authType)) {
+                        config.put("PreferredAuthentications", "publickey,password");
+                    } else {
+                        config.put("PreferredAuthentications", "password,keyboard-interactive,publickey");
+                    }
                     session.setConfig(config);
 
                     int keepaliveMs = (profile.keepaliveSecs > 0 ? profile.keepaliveSecs : 15) * 1000;

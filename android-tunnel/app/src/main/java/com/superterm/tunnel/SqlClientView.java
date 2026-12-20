@@ -59,6 +59,8 @@ public class SqlClientView extends LinearLayout {
         String sqlText = "SELECT 1;\n";
         final List<QueryResultTab> results = new ArrayList<>();
         int activeResultIndex = 0;
+        Connection cachedConn;
+        String cachedConnKey;
     }
 
     private final Context ctx;
@@ -101,7 +103,20 @@ public class SqlClientView extends LinearLayout {
     }
 
     public void shutdown() {
+        for (ConnTabState tab : connTabs) {
+            closeQuietly(tab.cachedConn);
+            tab.cachedConn = null;
+        }
         executor.shutdownNow();
+    }
+
+    private void closeQuietly(Connection c) {
+        if (c != null) {
+            try {
+                c.close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private int dp(int v) {
@@ -194,7 +209,13 @@ public class SqlClientView extends LinearLayout {
 
         addView(toolbar);
 
-        // 3. Colored SQL Editor
+        // Scrollable workspace for Editor + Results so soft keyboard never crushes the SQL editor
+        ScrollView bodyScroll = new ScrollView(ctx);
+        bodyScroll.setFillViewport(true);
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(VERTICAL);
+
+        // 3. Colored SQL Editor (guaranteed min height + internal scroll)
         sqlEditor = new EditText(ctx);
         sqlEditor.setBackgroundColor(Color.parseColor("#0B0D11"));
         sqlEditor.setTextColor(Color.parseColor("#E5E7EB"));
@@ -206,10 +227,14 @@ public class SqlClientView extends LinearLayout {
         sqlEditor.setPadding(dp(10), dp(10), dp(10), dp(10));
         sqlEditor.setVerticalScrollBarEnabled(true);
         sqlEditor.setSingleLine(false);
+        sqlEditor.setMinLines(5);
+        sqlEditor.setMaxLines(12);
+        sqlEditor.setMinHeight(dp(140));
+        sqlEditor.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         sqlEditor.setText(currentTab().sqlText);
         SqlSyntaxHighlighter.attach(sqlEditor);
 
-        addView(sqlEditor, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.9f));
+        body.addView(sqlEditor, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 4. Result Tabs Bar + Copy CSV / Copy Text
         LinearLayout resHeader = new LinearLayout(ctx);
@@ -249,7 +274,7 @@ public class SqlClientView extends LinearLayout {
         resultActionBar.addView(btnCopyText);
 
         resHeader.addView(resultActionBar);
-        addView(resHeader);
+        body.addView(resHeader);
 
         // 5. Result Summary + Scrollable 2D Table
         resultSummaryView = new TextView(ctx);
@@ -257,17 +282,20 @@ public class SqlClientView extends LinearLayout {
         resultSummaryView.setTextColor(Color.parseColor("#9CA3AF"));
         resultSummaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         resultSummaryView.setPadding(dp(4), dp(2), dp(4), dp(4));
-        addView(resultSummaryView);
+        body.addView(resultSummaryView);
 
         ScrollView vScroll = new ScrollView(ctx);
         vScroll.setBackgroundColor(Color.parseColor("#0B0D11"));
+        vScroll.setMinimumHeight(dp(180));
         HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
         resultTable = new TableLayout(ctx);
         resultTable.setPadding(dp(6), dp(6), dp(6), dp(6));
         hScroll.addView(resultTable);
         vScroll.addView(hScroll);
 
-        addView(vScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.1f));
+        body.addView(vScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        bodyScroll.addView(body);
+        addView(bodyScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
     private ConnTabState currentTab() {
@@ -330,7 +358,8 @@ public class SqlClientView extends LinearLayout {
                     @Override
                     public void onClick(View v) {
                         saveCurrentEditorToTab();
-                        connTabs.remove(idx);
+                        ConnTabState removed = connTabs.remove(idx);
+                        closeQuietly(removed.cachedConn);
                         if (activeConnTabIndex >= connTabs.size()) {
                             activeConnTabIndex = connTabs.size() - 1;
                         }
@@ -545,29 +574,49 @@ public class SqlClientView extends LinearLayout {
             public void run() {
                 final List<QueryResultTab> newResults = new ArrayList<>();
                 try {
-                    Properties props = new Properties();
-                    props.setProperty("user", cfg.user != null ? cfg.user : "");
-                    props.setProperty("password", cfg.pass != null ? cfg.pass : "");
-
-                    Connection conn;
-                    if ("PostgreSQL".equalsIgnoreCase(cfg.dbType)) {
-                        String url = "jdbc:postgresql://" + cfg.host + ":" + cfg.port + "/"
-                                + (cfg.database == null ? "" : cfg.database)
-                                + "?ssl=false&sslmode=disable&connectTimeout=10&socketTimeout=30";
-                        conn = new org.postgresql.Driver().connect(url, props);
-                    } else {
-                        String url = "jdbc:mysql://" + cfg.host + ":" + cfg.port + "/"
-                                + (cfg.database == null ? "" : cfg.database)
-                                + "?useSSL=false&connectTimeout=10000&socketTimeout=30000&characterEncoding=UTF-8";
-                        conn = new com.mysql.jdbc.Driver().connect(url, props);
+                    String connKey = cfg.dbType + "|" + cfg.host + ":" + cfg.port + "/" + cfg.database + "|" + cfg.user;
+                    Connection conn = null;
+                    if (targetTab.cachedConn != null && connKey.equals(targetTab.cachedConnKey)) {
+                        try {
+                            if (!targetTab.cachedConn.isClosed()) {
+                                conn = targetTab.cachedConn;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        if (conn == null) {
+                            closeQuietly(targetTab.cachedConn);
+                            targetTab.cachedConn = null;
+                        }
+                    } else if (targetTab.cachedConn != null) {
+                        closeQuietly(targetTab.cachedConn);
+                        targetTab.cachedConn = null;
                     }
 
                     if (conn == null) {
-                        throw new IllegalStateException("JDBC driver returned null connection.");
+                        Properties props = new Properties();
+                        props.setProperty("user", cfg.user != null ? cfg.user : "");
+                        props.setProperty("password", cfg.pass != null ? cfg.pass : "");
+
+                        if ("PostgreSQL".equalsIgnoreCase(cfg.dbType)) {
+                            String url = "jdbc:postgresql://" + cfg.host + ":" + cfg.port + "/"
+                                    + (cfg.database == null ? "" : cfg.database)
+                                    + "?ssl=false&sslmode=disable&connectTimeout=10&socketTimeout=30";
+                            conn = new org.postgresql.Driver().connect(url, props);
+                        } else {
+                            String url = "jdbc:mysql://" + cfg.host + ":" + cfg.port + "/"
+                                    + (cfg.database == null ? "" : cfg.database)
+                                    + "?useSSL=false&connectTimeout=10000&socketTimeout=30000&characterEncoding=UTF-8";
+                            conn = new com.mysql.jdbc.Driver().connect(url, props);
+                        }
+
+                        if (conn == null) {
+                            throw new IllegalStateException("JDBC driver returned null connection.");
+                        }
+                        targetTab.cachedConn = conn;
+                        targetTab.cachedConnKey = connKey;
                     }
 
-                    try (Connection c = conn;
-                         Statement stmt = c.createStatement()) {
+                    try (Statement stmt = conn.createStatement()) {
 
                         for (int i = 0; i < statements.size(); i++) {
                             String rawSql = statements.get(i);
