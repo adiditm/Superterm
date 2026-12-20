@@ -201,10 +201,10 @@ public class TerminalView extends LinearLayout {
         addKeyBtn(keyBar, "Ctrl+Z", new byte[]{26});
         addKeyBtn(keyBar, "Tab", new byte[]{9});
         addKeyBtn(keyBar, "Esc", new byte[]{27});
-        addKeyBtn(keyBar, "↑", new byte[]{27, '[', 'A'});
-        addKeyBtn(keyBar, "↓", new byte[]{27, '[', 'B'});
-        addKeyBtn(keyBar, "←", new byte[]{27, '[', 'D'});
-        addKeyBtn(keyBar, "→", new byte[]{27, '[', 'C'});
+        addArrowBtn(keyBar, "↑", 'A');
+        addArrowBtn(keyBar, "↓", 'B');
+        addArrowBtn(keyBar, "←", 'D');
+        addArrowBtn(keyBar, "→", 'C');
         addKeyBtn(keyBar, "F1", new byte[]{27, 'O', 'P'});
         addKeyBtn(keyBar, "F2", new byte[]{27, 'O', 'Q'});
         addKeyBtn(keyBar, "F3", new byte[]{27, 'O', 'R'});
@@ -276,6 +276,26 @@ public class TerminalView extends LinearLayout {
         bar.addView(makeSpacer(4));
     }
 
+    private void addArrowBtn(LinearLayout bar, String label, final char dir) {
+        Button b = makeButton(label, "#1F2937");
+        b.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendBytes(arrowSeq(dir));
+            }
+        });
+        bar.addView(b);
+        bar.addView(makeSpacer(4));
+    }
+
+    private byte[] arrowSeq(char dir) {
+        boolean app = false;
+        if (activeTabIndex >= 0 && activeTabIndex < tabs.size()) {
+            app = tabs.get(activeTabIndex).screen.isAppCursorKeys();
+        }
+        return new byte[]{27, (byte) (app ? 'O' : '['), (byte) dir};
+    }
+
     private void sendBytes(byte[] bytes) {
         if (activeTabIndex < 0 || activeTabIndex >= tabs.size()) return;
         TermTab tab = tabs.get(activeTabIndex);
@@ -283,13 +303,49 @@ public class TerminalView extends LinearLayout {
         tab.handle.write(bytes);
     }
 
+    private boolean isHandledTerminalKey(int keyCode, KeyEvent event) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_DEL:
+            case KeyEvent.KEYCODE_FORWARD_DEL:
+            case KeyEvent.KEYCODE_TAB:
+            case KeyEvent.KEYCODE_ESCAPE:
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_MOVE_HOME:
+            case KeyEvent.KEYCODE_MOVE_END:
+            case KeyEvent.KEYCODE_PAGE_UP:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+            case KeyEvent.KEYCODE_F1:
+            case KeyEvent.KEYCODE_F2:
+            case KeyEvent.KEYCODE_F3:
+            case KeyEvent.KEYCODE_F4:
+            case KeyEvent.KEYCODE_F5:
+            case KeyEvent.KEYCODE_F6:
+            case KeyEvent.KEYCODE_F7:
+            case KeyEvent.KEYCODE_F8:
+            case KeyEvent.KEYCODE_F9:
+            case KeyEvent.KEYCODE_F10:
+                return true;
+            default:
+                return event.getUnicodeChar() != 0;
+        }
+    }
+
     private boolean handleKeyToShell(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_ENTER) {
-            sendBytes(new byte[]{'\n'});
+        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            sendBytes(new byte[]{'\r'});
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DEL) {
             sendBytes(new byte[]{0x7f});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            sendBytes(new byte[]{27, '[', '3', '~'});
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_TAB) {
@@ -301,28 +357,59 @@ public class TerminalView extends LinearLayout {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            sendBytes(new byte[]{27, '[', 'A'});
+            sendBytes(arrowSeq('A'));
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            sendBytes(new byte[]{27, '[', 'B'});
+            sendBytes(arrowSeq('B'));
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            sendBytes(new byte[]{27, '[', 'C'});
+            sendBytes(arrowSeq('C'));
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            sendBytes(new byte[]{27, '[', 'D'});
+            sendBytes(arrowSeq('D'));
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_MOVE_HOME) {
+            sendBytes(new byte[]{27, '[', 'H'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_MOVE_END) {
+            sendBytes(new byte[]{27, '[', 'F'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_PAGE_UP) {
+            sendBytes(new byte[]{27, '[', '5', '~'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+            sendBytes(new byte[]{27, '[', '6', '~'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_F1) { sendBytes(new byte[]{27, 'O', 'P'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F2) { sendBytes(new byte[]{27, 'O', 'Q'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F3) { sendBytes(new byte[]{27, 'O', 'R'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F4) { sendBytes(new byte[]{27, 'O', 'S'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F5) { sendBytes(new byte[]{27, '[', '1', '5', '~'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F6) { sendBytes(new byte[]{27, '[', '1', '7', '~'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F7) { sendBytes(new byte[]{27, '[', '1', '8', '~'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F8) { sendBytes(new byte[]{27, '[', '1', '9', '~'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F9) { sendBytes(new byte[]{27, '[', '2', '0', '~'}); return true; }
+        if (keyCode == KeyEvent.KEYCODE_F10) { sendBytes(new byte[]{27, '[', '2', '1', '~'}); return true; }
         int uni = event.getUnicodeChar();
         if (uni != 0) {
             if (event.isCtrlPressed() && uni >= 'a' && uni <= 'z') {
                 sendBytes(new byte[]{(byte) (uni - 'a' + 1)});
                 return true;
             }
+            if (event.isCtrlPressed() && uni >= 'A' && uni <= 'Z') {
+                sendBytes(new byte[]{(byte) (uni - 'A' + 1)});
+                return true;
+            }
             String ch = new String(Character.toChars(uni));
+            if ("\n".equals(ch)) ch = "\r";
             sendBytes(ch.getBytes(StandardCharsets.UTF_8));
             return true;
         }
@@ -466,7 +553,8 @@ public class TerminalView extends LinearLayout {
                 @Override
                 public boolean commitText(CharSequence text, int newCursorPosition) {
                     if (text != null && text.length() > 0) {
-                        sendBytes(text.toString().getBytes(StandardCharsets.UTF_8));
+                        String s = text.toString().replace('\n', '\r');
+                        sendBytes(s.getBytes(StandardCharsets.UTF_8));
                     }
                     return true;
                 }
@@ -481,10 +569,8 @@ public class TerminalView extends LinearLayout {
 
                 @Override
                 public boolean sendKeyEvent(KeyEvent event) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                        if (handleKeyToShell(event.getKeyCode(), event)) {
-                            return true;
-                        }
+                    if (TerminalScreenView.this.dispatchKeyEvent(event)) {
+                        return true;
                     }
                     return super.sendKeyEvent(event);
                 }
@@ -492,11 +578,21 @@ public class TerminalView extends LinearLayout {
         }
 
         @Override
-        public boolean onKeyDown(int keyCode, KeyEvent event) {
-            if (handleKeyToShell(keyCode, event)) {
-                return true;
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            int keyCode = event.getKeyCode();
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                return super.dispatchKeyEvent(event);
             }
-            return super.onKeyDown(keyCode, event);
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (handleKeyToShell(keyCode, event)) {
+                    return true;
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (isHandledTerminalKey(keyCode, event)) {
+                    return true;
+                }
+            }
+            return super.dispatchKeyEvent(event);
         }
     }
 
