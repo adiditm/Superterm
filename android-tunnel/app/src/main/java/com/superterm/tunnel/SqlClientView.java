@@ -47,6 +47,10 @@ public class SqlClientView extends LinearLayout {
         void onSqlConnectionsChanged();
     }
 
+    public interface LivePortsProvider {
+        java.util.Set<Integer> getLiveLocalPorts();
+    }
+
     private static class QueryResultTab {
         String title;
         String summary;
@@ -57,7 +61,7 @@ public class SqlClientView extends LinearLayout {
 
     private static class ConnTabState {
         String title;
-        int selectedConnIndex = 0;
+        String selectedConnId = "";
         String sqlText = "SELECT 1;\n";
         final List<QueryResultTab> results = new ArrayList<>();
         int activeResultIndex = 0;
@@ -67,7 +71,9 @@ public class SqlClientView extends LinearLayout {
 
     private final Context ctx;
     private final List<TunnelModels.SqlConfig> sqlConnections;
+    private final List<TunnelModels.SqlConfig> visibleConnections = new ArrayList<>();
     private final VaultSaveCallback saveCallback;
+    private final LivePortsProvider livePortsProvider;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
@@ -86,11 +92,16 @@ public class SqlClientView extends LinearLayout {
     private int[] colWidthsPx = new int[0];
     private boolean suppressingSpinner = false;
 
-    public SqlClientView(Context context, List<TunnelModels.SqlConfig> sqlConnections, VaultSaveCallback saveCallback) {
+    public SqlClientView(
+            Context context,
+            List<TunnelModels.SqlConfig> sqlConnections,
+            VaultSaveCallback saveCallback,
+            LivePortsProvider livePortsProvider) {
         super(context);
         this.ctx = context;
         this.sqlConnections = sqlConnections;
         this.saveCallback = saveCallback;
+        this.livePortsProvider = livePortsProvider;
 
         setOrientation(VERTICAL);
         setBackgroundColor(Color.parseColor("#111318"));
@@ -163,9 +174,10 @@ public class SqlClientView extends LinearLayout {
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (suppressingSpinner) return;
                 ConnTabState tab = currentTab();
-                tab.selectedConnIndex = position;
-                if (position >= 0 && position < sqlConnections.size()) {
-                    tab.title = sqlConnections.get(position).name;
+                if (position >= 0 && position < visibleConnections.size()) {
+                    TunnelModels.SqlConfig chosen = visibleConnections.get(position);
+                    tab.selectedConnId = chosen.id;
+                    tab.title = chosen.name;
                     refreshConnTabs();
                 }
             }
@@ -409,11 +421,25 @@ public class SqlClientView extends LinearLayout {
     private void refreshSpinner() {
         suppressingSpinner = true;
         try {
+            java.util.Set<Integer> livePorts = livePortsProvider != null
+                    ? livePortsProvider.getLiveLocalPorts()
+                    : java.util.Collections.<Integer>emptySet();
+
+            visibleConnections.clear();
+            for (TunnelModels.SqlConfig c : sqlConnections) {
+                boolean isLocalhost = "127.0.0.1".equals(c.host) || "localhost".equalsIgnoreCase(c.host);
+                if (!isLocalhost || livePorts.contains(c.port)) {
+                    visibleConnections.add(c);
+                }
+            }
+
             List<String> labels = new ArrayList<>();
-            if (sqlConnections.isEmpty()) {
-                labels.add("(No SQL connections — tap + DB or Import .stvault)");
+            if (visibleConnections.isEmpty()) {
+                labels.add(sqlConnections.isEmpty()
+                        ? "(No SQL connections — tap + DB or Import .stvault)"
+                        : "(No connected tunnel — connect a host in SSH Tunnels first)");
             } else {
-                for (TunnelModels.SqlConfig c : sqlConnections) {
+                for (TunnelModels.SqlConfig c : visibleConnections) {
                     labels.add(c.name + " [" + c.summary() + "]");
                 }
             }
@@ -422,12 +448,20 @@ public class SqlClientView extends LinearLayout {
             connSpinner.setAdapter(ad);
 
             ConnTabState tab = currentTab();
-            if (!sqlConnections.isEmpty()) {
-                if (tab.selectedConnIndex < 0 || tab.selectedConnIndex >= sqlConnections.size()) {
-                    tab.selectedConnIndex = 0;
+            if (!visibleConnections.isEmpty()) {
+                int matchIdx = 0;
+                if (tab.selectedConnId != null && !tab.selectedConnId.isEmpty()) {
+                    for (int i = 0; i < visibleConnections.size(); i++) {
+                        if (tab.selectedConnId.equals(visibleConnections.get(i).id)) {
+                            matchIdx = i;
+                            break;
+                        }
+                    }
                 }
-                connSpinner.setSelection(tab.selectedConnIndex);
-                tab.title = sqlConnections.get(tab.selectedConnIndex).name;
+                connSpinner.setSelection(matchIdx);
+                TunnelModels.SqlConfig active = visibleConnections.get(matchIdx);
+                tab.selectedConnId = active.id;
+                tab.title = active.name;
                 refreshConnTabs();
             }
         } finally {
@@ -675,17 +709,21 @@ public class SqlClientView extends LinearLayout {
         }
     }
 
-    private void onExecuteClicked() {
-        if (sqlConnections.isEmpty()) {
-            Toast.makeText(ctx, "Add or import a DB connection first.", Toast.LENGTH_SHORT).show();
-            return;
-        }
+    private TunnelModels.SqlConfig getSelectedConfig() {
+        if (visibleConnections.isEmpty()) return null;
         ConnTabState tab = currentTab();
-        if (tab.selectedConnIndex < 0 || tab.selectedConnIndex >= sqlConnections.size()) {
-            Toast.makeText(ctx, "Select a valid DB connection.", Toast.LENGTH_SHORT).show();
+        for (TunnelModels.SqlConfig c : visibleConnections) {
+            if (c.id.equals(tab.selectedConnId)) return c;
+        }
+        return visibleConnections.get(0);
+    }
+
+    private void onExecuteClicked() {
+        final TunnelModels.SqlConfig cfg = getSelectedConfig();
+        if (cfg == null) {
+            Toast.makeText(ctx, "Connect an SSH tunnel first or add a direct DB.", Toast.LENGTH_SHORT).show();
             return;
         }
-        final TunnelModels.SqlConfig cfg = sqlConnections.get(tab.selectedConnIndex);
 
         int selStart = Math.max(0, sqlEditor.getSelectionStart());
         int selEnd = Math.max(0, sqlEditor.getSelectionEnd());
@@ -964,7 +1002,7 @@ public class SqlClientView extends LinearLayout {
                             c.pass = edPass.getText().toString();
                             c.database = edDb.getText().toString().trim();
                             sqlConnections.add(c);
-                            currentTab().selectedConnIndex = sqlConnections.size() - 1;
+                            currentTab().selectedConnId = c.id;
                             refreshSpinner();
                             saveCallback.onSqlConnectionsChanged();
                         } catch (Exception e) {
@@ -977,10 +1015,8 @@ public class SqlClientView extends LinearLayout {
     }
 
     private void confirmRemoveConnection() {
-        if (sqlConnections.isEmpty()) return;
-        final int idx = currentTab().selectedConnIndex;
-        if (idx < 0 || idx >= sqlConnections.size()) return;
-        final TunnelModels.SqlConfig target = sqlConnections.get(idx);
+        final TunnelModels.SqlConfig target = getSelectedConfig();
+        if (target == null) return;
 
         new AlertDialog.Builder(ctx)
                 .setTitle("Remove Connection")
@@ -988,8 +1024,8 @@ public class SqlClientView extends LinearLayout {
                 .setPositiveButton("Remove", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        sqlConnections.remove(idx);
-                        currentTab().selectedConnIndex = 0;
+                        sqlConnections.remove(target);
+                        currentTab().selectedConnId = "";
                         refreshSpinner();
                         saveCallback.onSqlConnectionsChanged();
                     }

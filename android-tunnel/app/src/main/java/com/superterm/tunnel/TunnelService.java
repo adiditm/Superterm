@@ -40,6 +40,8 @@ public class TunnelService extends Service {
         public volatile String message = "";
         public volatile Session session;
         public volatile boolean stopRequested = false;
+        public volatile int bindPort = 0;
+        public volatile String tunnelType = "";
     }
 
     public interface Listener {
@@ -109,6 +111,16 @@ public class TunnelService extends Service {
             if (st.status == Status.LIVE) count++;
         }
         return count;
+    }
+
+    public java.util.Set<Integer> getLiveLocalPorts() {
+        java.util.Set<Integer> ports = new java.util.HashSet<>();
+        for (ConnState st : tunnelStates.values()) {
+            if (st.status == Status.LIVE && !"remote".equalsIgnoreCase(st.tunnelType) && st.bindPort > 0) {
+                ports.add(st.bindPort);
+            }
+        }
+        return ports;
     }
 
     public List<String> getLogs() {
@@ -293,6 +305,8 @@ public class TunnelService extends Service {
         ConnState tState = new ConnState();
         tState.status = Status.CONNECTING;
         tState.session = session;
+        tState.bindPort = tunnel.bindPort;
+        tState.tunnelType = tunnel.tunnelType != null ? tunnel.tunnelType : "local";
         tunnelStates.put(key, tState);
         notifyListener();
 

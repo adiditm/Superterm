@@ -274,6 +274,13 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "Failed to save SQL config: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
             }
+        }, new SqlClientView.LivePortsProvider() {
+            @Override
+            public java.util.Set<Integer> getLiveLocalPorts() {
+                return (bound && tunnelService != null)
+                        ? tunnelService.getLiveLocalPorts()
+                        : java.util.Collections.<Integer>emptySet();
+            }
         });
         sqlClientView.setVisibility(View.GONE);
         root.addView(sqlClientView, new LinearLayout.LayoutParams(
@@ -354,6 +361,9 @@ public class MainActivity extends Activity {
         int liveTunnels = (bound && tunnelService != null) ? tunnelService.getLiveTunnelCount() : 0;
         statusHeaderView.setText("Superterm — " + liveHosts + " host(s), " + liveTunnels + " tunnel(s) live");
         adapter.notifyDataSetChanged();
+        if (sqlClientView != null) {
+            sqlClientView.onConnectionsReloaded();
+        }
 
         if (bound && tunnelService != null) {
             List<String> lines = tunnelService.getLogs();
