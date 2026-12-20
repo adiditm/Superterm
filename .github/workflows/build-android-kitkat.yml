@@ -23,10 +23,20 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Cache patched pgjdbc jar
+        id: cache-pgjdbc
+        uses: actions/cache@v4
+        with:
+          path: android-tunnel/app/libs/postgresql-42.2.27.jre7.jar
+          key: pgjdbc-42.2.27-jre7-v1
+
       - name: Prepare Android-compatible pgjdbc 42.2.27.jre7 (SCRAM-SHA-256 without ManagementFactory)
+        if: steps.cache-pgjdbc.outputs.cache-hit != 'true'
         run: |
           mkdir -p android-tunnel/app/libs
           curl -fsSL --retry 5 --retry-delay 2 -o android-tunnel/app/libs/postgresql-42.2.27.jre7.jar \
+            https://maven-central.storage-download.googleapis.com/maven2/org/postgresql/postgresql/42.2.27.jre7/postgresql-42.2.27.jre7.jar \
+          || curl -fsSL --retry 5 --retry-delay 2 -o android-tunnel/app/libs/postgresql-42.2.27.jre7.jar \
             https://repo1.maven.org/maven2/org/postgresql/postgresql/42.2.27.jre7/postgresql-42.2.27.jre7.jar
           zip -d android-tunnel/app/libs/postgresql-42.2.27.jre7.jar \
             org/postgresql/util/PGPropertyMaxResultBufferParser.class \
