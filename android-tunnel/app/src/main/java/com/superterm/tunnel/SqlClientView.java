@@ -263,6 +263,65 @@ public class SqlClientView extends LinearLayout {
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(VERTICAL);
 
+        // Editor clipboard toolbar (Copy, Cut, Paste, Select All, Clear)
+        LinearLayout editBar = new LinearLayout(ctx);
+        editBar.setOrientation(HORIZONTAL);
+        editBar.setGravity(Gravity.CENTER_VERTICAL);
+        editBar.setPadding(0, dp(2), 0, dp(4));
+
+        Button btnCopySql = makeButton("Copy", "#374151");
+        btnCopySql.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyOrCutSelection(false);
+            }
+        });
+        editBar.addView(btnCopySql);
+        editBar.addView(makeSpacer(4));
+
+        Button btnCutSql = makeButton("Cut", "#374151");
+        btnCutSql.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyOrCutSelection(true);
+            }
+        });
+        editBar.addView(btnCutSql);
+        editBar.addView(makeSpacer(4));
+
+        Button btnPasteSql = makeButton("Paste", "#374151");
+        btnPasteSql.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pasteIntoEditor();
+            }
+        });
+        editBar.addView(btnPasteSql);
+        editBar.addView(makeSpacer(4));
+
+        Button btnSelAllSql = makeButton("Select All", "#374151");
+        btnSelAllSql.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sqlEditor.requestFocus();
+                sqlEditor.selectAll();
+            }
+        });
+        editBar.addView(btnSelAllSql);
+        editBar.addView(makeSpacer(4));
+
+        Button btnClearSql = makeButton("Clear", "#374151");
+        btnClearSql.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sqlEditor.setText("");
+                sqlEditor.clearPreservedSelection();
+            }
+        });
+        editBar.addView(btnClearSql);
+
+        body.addView(editBar);
+
         // 3. Colored SQL Editor (guaranteed min height + internal scroll + preserves selection on keyboard hide)
         sqlEditor = new SqlEditText(ctx);
         sqlEditor.setBackgroundColor(Color.parseColor("#0B0D11"));
@@ -1004,6 +1063,75 @@ public class SqlClientView extends LinearLayout {
             sb.append(vals.get(i));
         }
         sb.append('\n');
+    }
+
+    private View makeSpacer(int dpVal) {
+        View v = new View(ctx);
+        v.setLayoutParams(new LayoutParams(dp(dpVal), 1));
+        return v;
+    }
+
+    private void copyOrCutSelection(boolean cut) {
+        int a = Math.max(0, sqlEditor.getSelectionStart());
+        int b = Math.max(0, sqlEditor.getSelectionEnd());
+        if (a > b) {
+            int tmp = a;
+            a = b;
+            b = tmp;
+        }
+        if (a == b && sqlEditor.hasPreservedSelection()) {
+            a = sqlEditor.preservedStart;
+            b = sqlEditor.preservedEnd;
+        }
+        android.text.Editable ed = sqlEditor.getText();
+        if (ed == null || ed.length() == 0) return;
+
+        String textToCopy;
+        if (a != b && b <= ed.length()) {
+            textToCopy = ed.subSequence(a, b).toString();
+            if (cut) {
+                ed.delete(a, b);
+                sqlEditor.clearPreservedSelection();
+            }
+        } else {
+            textToCopy = ed.toString();
+            if (cut) {
+                ed.clear();
+                sqlEditor.clearPreservedSelection();
+            }
+        }
+        copyToClipboard(textToCopy);
+        Toast.makeText(ctx, cut ? "Cut to clipboard." : "Copied to clipboard.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void pasteIntoEditor() {
+        ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip() == null || cm.getPrimaryClip().getItemCount() == 0) {
+            Toast.makeText(ctx, "Clipboard is empty.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CharSequence clipText = cm.getPrimaryClip().getItemAt(0).coerceToText(ctx);
+        if (clipText == null) return;
+
+        int a = Math.max(0, sqlEditor.getSelectionStart());
+        int b = Math.max(0, sqlEditor.getSelectionEnd());
+        if (a > b) {
+            int tmp = a;
+            a = b;
+            b = tmp;
+        }
+        if (a == b && sqlEditor.hasPreservedSelection()) {
+            a = sqlEditor.preservedStart;
+            b = sqlEditor.preservedEnd;
+        }
+        android.text.Editable ed = sqlEditor.getText();
+        if (ed != null) {
+            int len = ed.length();
+            a = Math.min(a, len);
+            b = Math.min(b, len);
+            ed.replace(a, b, clipText);
+            sqlEditor.clearPreservedSelection();
+        }
     }
 
     private void copyToClipboard(String text) {
