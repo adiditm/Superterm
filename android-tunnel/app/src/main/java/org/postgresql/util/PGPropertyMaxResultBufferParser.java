@@ -8,7 +8,7 @@ public class PGPropertyMaxResultBufferParser {
 
     public static long parseProperty(String value) throws PSQLException {
         if (value == null || value.trim().isEmpty()) {
-            return 0L;
+            return Long.MAX_VALUE;
         }
         String v = value.trim().toLowerCase();
         long maxHeap = Runtime.getRuntime().maxMemory();
