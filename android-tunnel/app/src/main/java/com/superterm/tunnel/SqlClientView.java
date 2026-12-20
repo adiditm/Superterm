@@ -570,7 +570,8 @@ public class SqlClientView extends LinearLayout {
                          Statement stmt = c.createStatement()) {
 
                         for (int i = 0; i < statements.size(); i++) {
-                            String sql = statements.get(i);
+                            String rawSql = statements.get(i);
+                            String sql = SqlSafetyChecker.applyDefaultSelectLimit(rawSql, 500);
                             QueryResultTab rt = new QueryResultTab();
                             rt.title = "Result " + (targetTab.results.size() + newResults.size() + 1);
                             long t0 = System.nanoTime();

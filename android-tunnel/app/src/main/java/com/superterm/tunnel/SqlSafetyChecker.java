@@ -11,7 +11,9 @@ public class SqlSafetyChecker {
     private static final Pattern WORD_TRUNCATE = Pattern.compile("\\bTRUNCATE\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern WORD_UPDATE = Pattern.compile("^\\s*UPDATE\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern WORD_DELETE = Pattern.compile("^\\s*DELETE\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WORD_SELECT = Pattern.compile("^\\s*SELECT\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern WORD_WHERE = Pattern.compile("\\bWHERE\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WORD_LIMIT = Pattern.compile("\\b(LIMIT|FETCH\\s+(FIRST|NEXT)|FOR\\s+UPDATE|INTO\\s+OUTFILE)\\b", Pattern.CASE_INSENSITIVE);
 
     public static List<String> splitStatements(String sql) {
         List<String> out = new ArrayList<>();
@@ -139,6 +141,14 @@ public class SqlSafetyChecker {
             return m.group(1);
         }
         return "OTHER";
+    }
+
+    public static String applyDefaultSelectLimit(String stmt, int defaultLimit) {
+        String clean = stripCommentsAndStrings(stmt).trim();
+        if (WORD_SELECT.matcher(clean).find() && !WORD_LIMIT.matcher(clean).find()) {
+            return stmt.trim() + " LIMIT " + defaultLimit;
+        }
+        return stmt;
     }
 
     private static String preview(String s) {
