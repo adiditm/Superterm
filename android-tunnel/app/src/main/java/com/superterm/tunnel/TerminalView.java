@@ -9,14 +9,18 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -57,8 +61,7 @@ public class TerminalView extends LinearLayout {
 
     private LinearLayout tabBar;
     private ScrollView outScroll;
-    private TextView outView;
-    private EditText cmdInput;
+    private TerminalScreenView outView;
 
     public TerminalView(Context context, HostProvider provider) {
         super(context);
@@ -185,23 +188,23 @@ public class TerminalView extends LinearLayout {
         tabScroll.addView(tabBar);
         addView(tabScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. Terminal Output Screen
+        // 2. Direct-Typing Terminal Output Screen (tap anywhere to open keyboard & type directly)
         outScroll = new ScrollView(ctx);
         outScroll.setBackgroundColor(Color.parseColor("#0B0D11"));
+        outScroll.setFillViewport(true);
         outScroll.setPadding(dp(10), dp(8), dp(10), dp(8));
 
-        outView = new TextView(ctx);
+        outView = new TerminalScreenView(ctx);
         outView.setTextColor(Color.parseColor("#E5E7EB"));
         outView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         outView.setTypeface(Typeface.MONOSPACE);
-        outView.setTextIsSelectable(true);
-        outScroll.addView(outView);
+        outScroll.addView(outView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         addView(outScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 3. Quick Keys Bar (Ctrl+C, Ctrl+D, Ctrl+Z, Tab, Esc, Up, Down, Copy, Clear)
+        // 3. Quick Keys Bar (Ctrl+C, Ctrl+D, Ctrl+Z, Tab, Esc, Arrows, Paste, Copy, Clear)
         HorizontalScrollView keyScroll = new HorizontalScrollView(ctx);
         keyScroll.setHorizontalScrollBarEnabled(false);
-        keyScroll.setPadding(0, dp(6), 0, dp(4));
+        keyScroll.setPadding(0, dp(6), 0, dp(2));
         LinearLayout keyBar = new LinearLayout(ctx);
         keyBar.setOrientation(HORIZONTAL);
 
@@ -212,6 +215,24 @@ public class TerminalView extends LinearLayout {
         addKeyBtn(keyBar, "Esc", new byte[]{27});
         addKeyBtn(keyBar, "↑", new byte[]{27, '[', 'A'});
         addKeyBtn(keyBar, "↓", new byte[]{27, '[', 'B'});
+        addKeyBtn(keyBar, "←", new byte[]{27, '[', 'D'});
+        addKeyBtn(keyBar, "→", new byte[]{27, '[', 'C'});
+
+        Button btnPaste = makeButton("Paste", "#374151");
+        btnPaste.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(ctx);
+                    if (t != null && t.length() > 0) {
+                        sendBytes(t.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        });
+        keyBar.addView(btnPaste);
+        keyBar.addView(makeSpacer(4));
 
         Button btnCopy = makeButton("Copy", "#374151");
         btnCopy.setOnClickListener(new OnClickListener() {
@@ -243,47 +264,6 @@ public class TerminalView extends LinearLayout {
 
         keyScroll.addView(keyBar);
         addView(keyScroll);
-
-        // 4. Command Input Bar
-        LinearLayout inputBar = new LinearLayout(ctx);
-        inputBar.setOrientation(HORIZONTAL);
-        inputBar.setGravity(Gravity.CENTER_VERTICAL);
-        inputBar.setPadding(0, dp(2), 0, 0);
-
-        cmdInput = new EditText(ctx);
-        cmdInput.setBackgroundColor(Color.parseColor("#161A22"));
-        cmdInput.setTextColor(Color.WHITE);
-        cmdInput.setHintTextColor(Color.parseColor("#6B7280"));
-        cmdInput.setHint("Enter command...");
-        cmdInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        cmdInput.setTypeface(Typeface.MONOSPACE);
-        cmdInput.setSingleLine(true);
-        cmdInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        cmdInput.setPadding(dp(10), dp(8), dp(10), dp(8));
-        cmdInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override
-            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
-                if (actionId == EditorInfo.IME_ACTION_SEND
-                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                    sendCommandLine();
-                    return true;
-                }
-                return false;
-            }
-        });
-        inputBar.addView(cmdInput, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        inputBar.addView(makeSpacer(6));
-
-        Button btnSend = makeButton("Send ↵", "#059669");
-        btnSend.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendCommandLine();
-            }
-        });
-        inputBar.addView(btnSend);
-
-        addView(inputBar);
     }
 
     private void addKeyBtn(LinearLayout bar, String label, final byte[] seq) {
@@ -298,23 +278,127 @@ public class TerminalView extends LinearLayout {
         bar.addView(makeSpacer(4));
     }
 
-    private void sendCommandLine() {
-        String cmd = cmdInput.getText().toString();
-        cmdInput.setText("");
-        sendBytes((cmd + "\n").getBytes(StandardCharsets.UTF_8));
-    }
-
     private void sendBytes(byte[] bytes) {
         if (activeTabIndex < 0 || activeTabIndex >= tabs.size()) {
-            Toast.makeText(ctx, "No active terminal tab.", Toast.LENGTH_SHORT).show();
             return;
         }
         TermTab tab = tabs.get(activeTabIndex);
         if (tab.handle == null || tab.closed) {
-            Toast.makeText(ctx, "Shell is closed or still connecting.", Toast.LENGTH_SHORT).show();
             return;
         }
         tab.handle.write(bytes);
+    }
+
+    private boolean handleKeyToShell(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_ENTER) {
+            sendBytes(new byte[]{'\n'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            sendBytes(new byte[]{0x7f});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_TAB) {
+            sendBytes(new byte[]{'\t'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            sendBytes(new byte[]{27});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            sendBytes(new byte[]{27, '[', 'A'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            sendBytes(new byte[]{27, '[', 'B'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            sendBytes(new byte[]{27, '[', 'C'});
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            sendBytes(new byte[]{27, '[', 'D'});
+            return true;
+        }
+        int uni = event.getUnicodeChar();
+        if (uni != 0) {
+            if (event.isCtrlPressed() && uni >= 'a' && uni <= 'z') {
+                sendBytes(new byte[]{(byte) (uni - 'a' + 1)});
+                return true;
+            }
+            String ch = new String(Character.toChars(uni));
+            sendBytes(ch.getBytes(StandardCharsets.UTF_8));
+            return true;
+        }
+        return false;
+    }
+
+    private class TerminalScreenView extends TextView {
+        TerminalScreenView(Context context) {
+            super(context);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (event.getAction() == MotionEvent.ACTION_UP) {
+                requestFocus();
+                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_NONE;
+            return new BaseInputConnection(this, false) {
+                @Override
+                public boolean commitText(CharSequence text, int newCursorPosition) {
+                    if (text != null && text.length() > 0) {
+                        sendBytes(text.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    for (int i = 0; i < Math.max(1, beforeLength); i++) {
+                        sendBytes(new byte[]{0x7f});
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean sendKeyEvent(KeyEvent event) {
+                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                        if (handleKeyToShell(event.getKeyCode(), event)) {
+                            return true;
+                        }
+                    }
+                    return super.sendKeyEvent(event);
+                }
+            };
+        }
+
+        @Override
+        public boolean onKeyDown(int keyCode, KeyEvent event) {
+            if (handleKeyToShell(keyCode, event)) {
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
+        }
     }
 
     private void appendOutput(TermTab tab, String raw) {
@@ -326,7 +410,6 @@ public class TerminalView extends LinearLayout {
         for (int i = 0; i < clean.length(); i++) {
             char c = clean.charAt(i);
             if (c == '\r') {
-                // Carriage return: ignore if followed by \n, otherwise overwrite current line
                 int lastNl = tab.buffer.lastIndexOf("\n");
                 if (lastNl >= 0) {
                     tab.buffer.setLength(lastNl + 1);
