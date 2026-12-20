@@ -237,6 +237,9 @@ public class TunnelService extends Service {
                     Properties config = new Properties();
                     config.put("StrictHostKeyChecking", "no");
                     config.put("GSSAPIAuthentication", "no");
+                    config.put("compression.s2c", "none");
+                    config.put("compression.c2s", "none");
+                    config.put("kex", "ecdh-sha2-nistp256,ecdh-sha2-nistp384,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1");
                     if ("private_key".equalsIgnoreCase(profile.authType)) {
                         config.put("PreferredAuthentications", "publickey,password");
                     } else {

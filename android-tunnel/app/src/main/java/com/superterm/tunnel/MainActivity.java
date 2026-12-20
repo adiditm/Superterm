@@ -288,6 +288,17 @@ public class MainActivity extends Activity {
                         ? tunnelService.getLiveLocalTunnels()
                         : java.util.Collections.<TunnelModels.TunnelConfig>emptyList();
             }
+
+            @Override
+            public java.util.Set<Integer> getSshJumpPorts() {
+                java.util.Set<Integer> jumpPorts = new java.util.HashSet<>();
+                for (TunnelModels.HostProfile p : profiles) {
+                    if ("127.0.0.1".equals(p.host) || "localhost".equalsIgnoreCase(p.host)) {
+                        jumpPorts.add(p.port);
+                    }
+                }
+                return jumpPorts;
+            }
         });
         sqlClientView.setVisibility(View.GONE);
         root.addView(sqlClientView, new LinearLayout.LayoutParams(

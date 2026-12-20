@@ -50,6 +50,7 @@ public class SqlClientView extends LinearLayout {
     public interface LivePortsProvider {
         java.util.Set<Integer> getLiveLocalPorts();
         java.util.List<TunnelModels.TunnelConfig> getLiveLocalTunnels();
+        java.util.Set<Integer> getSshJumpPorts();
     }
 
     private static class QueryResultTab {
@@ -442,12 +443,39 @@ public class SqlClientView extends LinearLayout {
             java.util.Set<Integer> livePorts = livePortsProvider != null
                     ? livePortsProvider.getLiveLocalPorts()
                     : java.util.Collections.<Integer>emptySet();
+            java.util.Set<Integer> sshJumpPorts = livePortsProvider != null
+                    ? livePortsProvider.getSshJumpPorts()
+                    : java.util.Collections.<Integer>emptySet();
+            java.util.List<TunnelModels.TunnelConfig> liveTunnels = livePortsProvider != null
+                    ? livePortsProvider.getLiveLocalTunnels()
+                    : java.util.Collections.<TunnelModels.TunnelConfig>emptyList();
 
             visibleConnections.clear();
+            java.util.Set<Integer> coveredLocalPorts = new java.util.HashSet<>();
             for (TunnelModels.SqlConfig c : sqlConnections) {
                 boolean isLocalhost = "127.0.0.1".equals(c.host) || "localhost".equalsIgnoreCase(c.host);
                 if (!filterLiveOnly || !isLocalhost || livePorts.contains(c.port)) {
                     visibleConnections.add(c);
+                    if (isLocalhost) {
+                        coveredLocalPorts.add(c.port);
+                    }
+                }
+            }
+
+            // Also surface LIVE non-SSH tunnels that don't have a saved SqlConfig yet
+            for (TunnelModels.TunnelConfig lt : liveTunnels) {
+                if (!coveredLocalPorts.contains(lt.bindPort) && !sshJumpPorts.contains(lt.bindPort)) {
+                    TunnelModels.SqlConfig stub = new TunnelModels.SqlConfig();
+                    stub.id = "__tunnel_stub__:" + lt.bindPort;
+                    stub.name = lt.name;
+                    stub.host = "127.0.0.1";
+                    stub.port = lt.bindPort;
+                    stub.dbType = (lt.bindPort == 3306) ? "MySQL" : "PostgreSQL";
+                    stub.user = "";
+                    stub.pass = "";
+                    stub.database = "";
+                    visibleConnections.add(stub);
+                    coveredLocalPorts.add(lt.bindPort);
                 }
             }
 
@@ -458,9 +486,13 @@ public class SqlClientView extends LinearLayout {
                         : "(No live tunnel matches saved DBs — tap 'All' or '+ DB')");
             } else {
                 for (TunnelModels.SqlConfig c : visibleConnections) {
-                    boolean isLocalhost = "127.0.0.1".equals(c.host) || "localhost".equalsIgnoreCase(c.host);
-                    String tag = (isLocalhost && !livePorts.contains(c.port)) ? "[OFFLINE] " : "";
-                    labels.add(tag + c.name + " [" + c.summary() + "]");
+                    if (c.id != null && c.id.startsWith("__tunnel_stub__:")) {
+                        labels.add("[Setup DB] " + c.name + " (127.0.0.1:" + c.port + ")");
+                    } else {
+                        boolean isLocalhost = "127.0.0.1".equals(c.host) || "localhost".equalsIgnoreCase(c.host);
+                        String tag = (isLocalhost && !livePorts.contains(c.port)) ? "[OFFLINE] " : "";
+                        labels.add(tag + c.name + " [" + c.summary() + "]");
+                    }
                 }
             }
             ArrayAdapter<String> ad = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, labels);
@@ -744,6 +776,10 @@ public class SqlClientView extends LinearLayout {
             Toast.makeText(ctx, "Connect an SSH tunnel first or add a direct DB.", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (cfg.id != null && cfg.id.startsWith("__tunnel_stub__:")) {
+            showAddConnectionDialog(cfg.name, cfg.host, cfg.port, cfg.dbType);
+            return;
+        }
 
         int selStart = Math.max(0, sqlEditor.getSelectionStart());
         int selEnd = Math.max(0, sqlEditor.getSelectionEnd());
@@ -966,6 +1002,10 @@ public class SqlClientView extends LinearLayout {
     }
 
     private void showAddConnectionDialog() {
+        showAddConnectionDialog("Local DB", "127.0.0.1", 3306, "MySQL");
+    }
+
+    private void showAddConnectionDialog(String preName, String preHost, int prePort, String preType) {
         ScrollView sv = new ScrollView(ctx);
         LinearLayout layout = new LinearLayout(ctx);
         layout.setOrientation(VERTICAL);
@@ -979,12 +1019,15 @@ public class SqlClientView extends LinearLayout {
         ArrayAdapter<String> typeAd = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, new String[]{"MySQL", "PostgreSQL"});
         typeAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spType.setAdapter(typeAd);
+        if ("PostgreSQL".equalsIgnoreCase(preType)) {
+            spType.setSelection(1);
+        }
         layout.addView(spType);
 
-        final EditText edName = addField(layout, "Connection Name", "Local DB");
-        final EditText edHost = addField(layout, "Host", "127.0.0.1");
-        final EditText edPort = addField(layout, "Port", "3306");
-        final EditText edUser = addField(layout, "Username", "root");
+        final EditText edName = addField(layout, "Connection Name", preName);
+        final EditText edHost = addField(layout, "Host", preHost);
+        final EditText edPort = addField(layout, "Port", String.valueOf(prePort));
+        final EditText edUser = addField(layout, "Username", "PostgreSQL".equalsIgnoreCase(preType) ? "postgres" : "root");
         final EditText edPass = addField(layout, "Password", "");
         edPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         final EditText edDb = addField(layout, "Database", "");
