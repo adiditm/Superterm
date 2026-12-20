@@ -126,7 +126,7 @@ public class MainActivity extends Activity {
         statusHeaderView = new TextView(this);
         statusHeaderView.setText("Superterm Tunnel — 0 live");
         statusHeaderView.setTextColor(Color.parseColor("#F3F4F6"));
-        statusHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        statusHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         statusHeaderView.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -188,12 +188,12 @@ public class MainActivity extends Activity {
         TextView logTitle = new TextView(this);
         logTitle.setText("Logs");
         logTitle.setTextColor(Color.parseColor("#9CA3AF"));
-        logTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        logTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         logTitle.setTypeface(null, Typeface.BOLD);
         logHeader.addView(logTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button btnClearLogs = makeButton("Clear", "#1F2937");
-        btnClearLogs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnClearLogs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         btnClearLogs.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -212,7 +212,7 @@ public class MainActivity extends Activity {
 
         logView = new TextView(this);
         logView.setTextColor(Color.parseColor("#D1D5DB"));
-        logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setText("Ready. Tap 'Import .stvault' to load hosts & tunnels from Superterm.");
         logScrollView.addView(logView);
@@ -257,8 +257,8 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(Color.parseColor(bgHex));
-        b.setPadding(dp(10), dp(6), dp(10), dp(6));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setPadding(dp(12), dp(9), dp(12), dp(9));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         return b;
     }
 
@@ -303,14 +303,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    private File getExternalVaultBackupFile() {
+        File dir = new File(android.os.Environment.getExternalStorageDirectory(), "SupertermTunnel");
+        return new File(dir, VAULT_FILE);
+    }
+
     private void loadSavedVault() {
-        File f = new File(getFilesDir(), VAULT_FILE);
-        if (!f.exists()) return;
+        File internal = new File(getFilesDir(), VAULT_FILE);
+        File external = getExternalVaultBackupFile();
+        File source = internal.exists() ? internal : (external.exists() ? external : null);
+        if (source == null) return;
         try {
-            byte[] bytes = readFileBytes(f);
+            byte[] bytes = readFileBytes(source);
             String json = new String(bytes, StandardCharsets.UTF_8);
             profiles.clear();
             profiles.addAll(VaultDecryptor.parseProfiles(json));
+            if (!internal.exists()) {
+                try (FileOutputStream fos = new FileOutputStream(internal)) {
+                    fos.write(bytes);
+                }
+            }
             rebuildRows();
         } catch (Exception e) {
             Toast.makeText(this, "Failed to load saved vault: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -318,9 +330,22 @@ public class MainActivity extends Activity {
     }
 
     private void saveVaultJson(String json) throws Exception {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         File f = new File(getFilesDir(), VAULT_FILE);
         try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(json.getBytes(StandardCharsets.UTF_8));
+            fos.write(bytes);
+        }
+        try {
+            File ext = getExternalVaultBackupFile();
+            File parent = ext.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            try (FileOutputStream fos = new FileOutputStream(ext)) {
+                fos.write(bytes);
+            }
+        } catch (Exception ignored) {
+            // External storage may be unavailable on some devices; internal copy is already saved.
         }
     }
 
@@ -630,18 +655,18 @@ public class MainActivity extends Activity {
             TextView tvTitle = new TextView(MainActivity.this);
             tvTitle.setText("HOST: " + p.name + "  [" + p.folder + "]");
             tvTitle.setTextColor(Color.parseColor("#FFFFFF"));
-            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
             tvTitle.setTypeface(null, Typeface.BOLD);
             info.addView(tvTitle);
 
             TextView tvHost = new TextView(MainActivity.this);
             tvHost.setText(p.username + "@" + p.host + ":" + p.port + "  (" + p.tunnels.size() + " tunnel)");
             tvHost.setTextColor(Color.parseColor("#93C5FD"));
-            tvHost.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tvHost.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             info.addView(tvHost);
 
             TextView tvStatus = new TextView(MainActivity.this);
-            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             tvStatus.setTypeface(null, Typeface.BOLD);
             applyStatusColor(tvStatus, st, "DISCONNECTED");
             info.addView(tvStatus);
@@ -697,18 +722,18 @@ public class MainActivity extends Activity {
             TextView tvTitle = new TextView(MainActivity.this);
             tvTitle.setText("↳ " + t.name);
             tvTitle.setTextColor(Color.parseColor("#E5E7EB"));
-            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
             tvTitle.setTypeface(null, Typeface.BOLD);
             info.addView(tvTitle);
 
             TextView tvRule = new TextView(MainActivity.this);
             tvRule.setText(t.summary());
             tvRule.setTextColor(Color.parseColor("#9CA3AF"));
-            tvRule.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tvRule.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             info.addView(tvRule);
 
             TextView tvStatus = new TextView(MainActivity.this);
-            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             tvStatus.setTypeface(null, Typeface.BOLD);
             applyStatusColor(tvStatus, st, "STOPPED");
             info.addView(tvStatus);
