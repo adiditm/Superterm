@@ -172,7 +172,15 @@ public class TerminalView extends LinearLayout {
         b.setBackgroundColor(Color.parseColor(bgHex));
         b.setPadding(dp(10), dp(6), dp(10), dp(6));
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setFocusable(false);
+        b.setFocusableInTouchMode(false);
         return b;
+    }
+
+    public void focusTerminal() {
+        if (screenView != null) {
+            screenView.requestFocus();
+        }
     }
 
     private View makeSpacer(int dpVal) {
@@ -228,10 +236,15 @@ public class TerminalView extends LinearLayout {
             @Override
             public void onClick(View v) {
                 screenView.requestFocus();
-                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
-                }
+                screenView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(screenView, InputMethodManager.SHOW_FORCED);
+                        }
+                    }
+                });
             }
         });
         keyBar.addView(btnKbd);
@@ -564,10 +577,15 @@ public class TerminalView extends LinearLayout {
                     }
                 }
                 if (!sentMouse) {
-                    InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                    if (imm != null) {
-                        imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
-                    }
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                            if (imm != null) {
+                                imm.showSoftInput(TerminalScreenView.this, InputMethodManager.SHOW_IMPLICIT);
+                            }
+                        }
+                    });
                 }
             }
             return true;

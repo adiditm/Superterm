@@ -375,7 +375,9 @@ public class MainActivity extends Activity {
         btnModeTunnels.setBackgroundColor(Color.parseColor(mode == 0 ? "#2563EB" : "#1F2937"));
         btnModeTerm.setBackgroundColor(Color.parseColor(mode == 1 ? "#2563EB" : "#1F2937"));
         btnModeSql.setBackgroundColor(Color.parseColor(mode == 2 ? "#2563EB" : "#1F2937"));
-        if (mode == 2 && sqlClientView != null) {
+        if (mode == 1 && terminalView != null) {
+            terminalView.focusTerminal();
+        } else if (mode == 2 && sqlClientView != null) {
             sqlClientView.onConnectionsReloaded();
         }
     }
