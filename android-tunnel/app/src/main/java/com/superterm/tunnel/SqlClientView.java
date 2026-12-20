@@ -20,10 +20,9 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
-import android.widget.TableLayout;
-import android.widget.TableRow;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -78,7 +77,10 @@ public class SqlClientView extends LinearLayout {
     private LinearLayout resultTabBar;
     private TextView resultSummaryView;
     private LinearLayout resultActionBar;
-    private TableLayout resultTable;
+    private LinearLayout resultHeaderRow;
+    private ListView resultListView;
+    private ResultGridAdapter resultAdapter;
+    private int[] colWidthsPx = new int[0];
     private boolean suppressingSpinner = false;
 
     public SqlClientView(Context context, List<TunnelModels.SqlConfig> sqlConnections, VaultSaveCallback saveCallback) {
@@ -276,7 +278,7 @@ public class SqlClientView extends LinearLayout {
         resHeader.addView(resultActionBar);
         body.addView(resHeader);
 
-        // 5. Result Summary + Scrollable 2D Table
+        // 5. Result Summary + Virtualized 2D Grid (pinned header + recycled ListView rows)
         resultSummaryView = new TextView(ctx);
         resultSummaryView.setText("No query executed yet.");
         resultSummaryView.setTextColor(Color.parseColor("#9CA3AF"));
@@ -284,16 +286,26 @@ public class SqlClientView extends LinearLayout {
         resultSummaryView.setPadding(dp(4), dp(2), dp(4), dp(4));
         body.addView(resultSummaryView);
 
-        ScrollView vScroll = new ScrollView(ctx);
-        vScroll.setBackgroundColor(Color.parseColor("#0B0D11"));
-        vScroll.setMinimumHeight(dp(180));
         HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
-        resultTable = new TableLayout(ctx);
-        resultTable.setPadding(dp(6), dp(6), dp(6), dp(6));
-        hScroll.addView(resultTable);
-        vScroll.addView(hScroll);
+        hScroll.setBackgroundColor(Color.parseColor("#0B0D11"));
 
-        body.addView(vScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout gridWrap = new LinearLayout(ctx);
+        gridWrap.setOrientation(VERTICAL);
+
+        resultHeaderRow = new LinearLayout(ctx);
+        resultHeaderRow.setOrientation(HORIZONTAL);
+        resultHeaderRow.setBackgroundColor(Color.parseColor("#1E293B"));
+        gridWrap.addView(resultHeaderRow, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        resultListView = new ListView(ctx);
+        resultListView.setDividerHeight(1);
+        resultAdapter = new ResultGridAdapter();
+        resultListView.setAdapter(resultAdapter);
+        gridWrap.addView(resultListView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+
+        hScroll.addView(gridWrap, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(hScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         bodyScroll.addView(body);
         addView(bodyScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
@@ -473,11 +485,13 @@ public class SqlClientView extends LinearLayout {
     }
 
     private void refreshResultTable() {
-        resultTable.removeAllViews();
+        resultHeaderRow.removeAllViews();
         ConnTabState tab = currentTab();
         if (tab.results.isEmpty()) {
             resultSummaryView.setText("No query executed yet.");
             resultSummaryView.setTextColor(Color.parseColor("#9CA3AF"));
+            colWidthsPx = new int[0];
+            resultAdapter.setData(null);
             return;
         }
         if (tab.activeResultIndex < 0 || tab.activeResultIndex >= tab.results.size()) {
@@ -487,35 +501,96 @@ public class SqlClientView extends LinearLayout {
         resultSummaryView.setText(rt.summary);
         resultSummaryView.setTextColor(Color.parseColor(rt.isError ? "#F87171" : "#34D399"));
 
-        if (rt.columns.isEmpty()) return;
-
-        TableRow header = new TableRow(ctx);
-        header.setBackgroundColor(Color.parseColor("#1E293B"));
-        for (String col : rt.columns) {
-            TextView tv = makeCell(col, true, "#93C5FD");
-            header.addView(tv);
+        if (rt.columns.isEmpty()) {
+            colWidthsPx = new int[0];
+            resultAdapter.setData(null);
+            return;
         }
-        resultTable.addView(header);
 
-        for (int r = 0; r < rt.rows.size(); r++) {
-            TableRow tr = new TableRow(ctx);
-            tr.setBackgroundColor(Color.parseColor(r % 2 == 0 ? "#111318" : "#161A22"));
-            List<String> rowVals = rt.rows.get(r);
-            for (String val : rowVals) {
-                tr.addView(makeCell(val, false, "#E5E7EB"));
+        int cols = rt.columns.size();
+        colWidthsPx = new int[cols];
+        int charPx = dp(9);
+        int padPx = dp(22);
+        int minW = dp(70);
+        int maxW = dp(260);
+        for (int c = 0; c < cols; c++) {
+            int maxChars = rt.columns.get(c).length();
+            int sampleRows = Math.min(rt.rows.size(), 50);
+            for (int r = 0; r < sampleRows; r++) {
+                String v = rt.rows.get(r).get(c);
+                if (v != null && v.length() > maxChars) {
+                    maxChars = v.length();
+                }
             }
-            resultTable.addView(tr);
+            int w = maxChars * charPx + padPx;
+            if (w < minW) w = minW;
+            if (w > maxW) w = maxW;
+            colWidthsPx[c] = w;
+
+            TextView tv = makeCell(rt.columns.get(c), true, "#93C5FD", w);
+            resultHeaderRow.addView(tv);
         }
+
+        resultAdapter.setData(rt);
     }
 
-    private TextView makeCell(String text, boolean bold, String colorHex) {
+    private TextView makeCell(String text, boolean bold, String colorHex, int widthPx) {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextColor(Color.parseColor(colorHex));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         tv.setTypeface(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
-        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tv.setLayoutParams(new LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
         return tv;
+    }
+
+    private class ResultGridAdapter extends android.widget.BaseAdapter {
+        private QueryResultTab data;
+
+        void setData(QueryResultTab data) {
+            this.data = data;
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public int getCount() {
+            return (data == null) ? 0 : data.rows.size();
+        }
+
+        @Override
+        public List<String> getItem(int position) {
+            return data.rows.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LinearLayout rowLayout;
+            int cols = colWidthsPx.length;
+            if (convertView instanceof LinearLayout && ((LinearLayout) convertView).getChildCount() == cols) {
+                rowLayout = (LinearLayout) convertView;
+            } else {
+                rowLayout = new LinearLayout(ctx);
+                rowLayout.setOrientation(HORIZONTAL);
+                for (int c = 0; c < cols; c++) {
+                    rowLayout.addView(makeCell("", false, "#E5E7EB", colWidthsPx[c]));
+                }
+            }
+            rowLayout.setBackgroundColor(Color.parseColor(position % 2 == 0 ? "#111318" : "#161A22"));
+            List<String> rowVals = getItem(position);
+            for (int c = 0; c < cols; c++) {
+                TextView cell = (TextView) rowLayout.getChildAt(c);
+                cell.setText(c < rowVals.size() ? rowVals.get(c) : "");
+            }
+            return rowLayout;
+        }
     }
 
     private void onExecuteClicked() {
