@@ -47,15 +47,33 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_STVAULT = 101;
     private static final String VAULT_FILE = "vault.json";
 
+    private static class ListRow {
+        final boolean isHost;
+        final TunnelModels.HostProfile profile;
+        final TunnelModels.TunnelConfig tunnel;
+
+        ListRow(TunnelModels.HostProfile profile) {
+            this.isHost = true;
+            this.profile = profile;
+            this.tunnel = null;
+        }
+
+        ListRow(TunnelModels.HostProfile profile, TunnelModels.TunnelConfig tunnel) {
+            this.isHost = false;
+            this.profile = profile;
+            this.tunnel = tunnel;
+        }
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<TunnelModels.HostProfile> profiles = new ArrayList<>();
-    private final List<TunnelModels.TunnelItem> tunnelItems = new ArrayList<>();
+    private final List<ListRow> rows = new ArrayList<>();
 
     private TunnelService tunnelService;
     private boolean bound = false;
 
     private TextView statusHeaderView;
-    private TunnelAdapter adapter;
+    private RowAdapter adapter;
     private TextView logView;
     private ScrollView logScrollView;
 
@@ -126,11 +144,11 @@ public class MainActivity extends Activity {
         View sp1 = new View(this);
         header.addView(sp1, new LinearLayout.LayoutParams(dp(6), 1));
 
-        Button btnAdd = makeButton("+ Add", "#1F2937");
+        Button btnAdd = makeButton("+ Host", "#1F2937");
         btnAdd.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showAddTunnelDialog();
+                showAddHostDialog();
             }
         });
         header.addView(btnAdd);
@@ -143,7 +161,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 if (bound && tunnelService != null) {
-                    tunnelService.stopAllTunnels();
+                    tunnelService.stopAll();
                     refreshUi();
                 }
             }
@@ -152,13 +170,13 @@ public class MainActivity extends Activity {
 
         root.addView(header);
 
-        // Tunnel list
+        // Host + Tunnel list
         ListView listView = new ListView(this);
-        listView.setDividerHeight(dp(6));
-        adapter = new TunnelAdapter();
+        listView.setDividerHeight(dp(4));
+        adapter = new RowAdapter();
         listView.setAdapter(adapter);
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.4f);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.45f);
         root.addView(listView, listLp);
 
         // Log header
@@ -196,11 +214,11 @@ public class MainActivity extends Activity {
         logView.setTextColor(Color.parseColor("#D1D5DB"));
         logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         logView.setTypeface(Typeface.MONOSPACE);
-        logView.setText("Ready. Tap 'Import .stvault' to load tunnels from Superterm.");
+        logView.setText("Ready. Tap 'Import .stvault' to load hosts & tunnels from Superterm.");
         logScrollView.addView(logView);
 
         LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.7f);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.65f);
         root.addView(logScrollView, logLp);
 
         setContentView(root);
@@ -249,19 +267,22 @@ public class MainActivity extends Activity {
                 TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
-    private void rebuildTunnelItems() {
-        tunnelItems.clear();
+    private void rebuildRows() {
+        rows.clear();
         for (TunnelModels.HostProfile p : profiles) {
+            if (p.host == null || p.host.trim().isEmpty()) continue;
+            rows.add(new ListRow(p));
             for (TunnelModels.TunnelConfig t : p.tunnels) {
-                tunnelItems.add(new TunnelModels.TunnelItem(p, t));
+                rows.add(new ListRow(p, t));
             }
         }
         refreshUi();
     }
 
     private void refreshUi() {
-        int live = (bound && tunnelService != null) ? tunnelService.getLiveCount() : 0;
-        statusHeaderView.setText("Superterm Tunnel — " + live + " live (" + tunnelItems.size() + " total)");
+        int liveHosts = (bound && tunnelService != null) ? tunnelService.getLiveHostCount() : 0;
+        int liveTunnels = (bound && tunnelService != null) ? tunnelService.getLiveTunnelCount() : 0;
+        statusHeaderView.setText("Superterm — " + liveHosts + " host(s), " + liveTunnels + " tunnel(s) live");
         adapter.notifyDataSetChanged();
 
         if (bound && tunnelService != null) {
@@ -290,7 +311,7 @@ public class MainActivity extends Activity {
             String json = new String(bytes, StandardCharsets.UTF_8);
             profiles.clear();
             profiles.addAll(VaultDecryptor.parseProfiles(json));
-            rebuildTunnelItems();
+            rebuildRows();
         } catch (Exception e) {
             Toast.makeText(this, "Failed to load saved vault: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -393,9 +414,11 @@ public class MainActivity extends Activity {
                         public void run() {
                             profiles.clear();
                             profiles.addAll(parsed);
-                            rebuildTunnelItems();
+                            rebuildRows();
+                            int tCount = 0;
+                            for (TunnelModels.HostProfile p : profiles) tCount += p.tunnels.size();
                             Toast.makeText(MainActivity.this,
-                                    "Imported " + tunnelItems.size() + " tunnel(s) from " + profiles.size() + " host(s).",
+                                    "Imported " + profiles.size() + " host(s) & " + tCount + " tunnel(s).",
                                     Toast.LENGTH_LONG).show();
                         }
                     });
@@ -415,13 +438,13 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showAddTunnelDialog() {
+    private void showAddHostDialog() {
         ScrollView sv = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(16), dp(12), dp(16), dp(8));
 
-        final EditText edName = addField(layout, "Tunnel Name", "MySQL Prod");
+        final EditText edName = addField(layout, "Host Name", "Prod Server");
         final EditText edSshHost = addField(layout, "SSH Host", "1.2.3.4");
         final EditText edSshPort = addField(layout, "SSH Port", "22");
         final EditText edUser = addField(layout, "SSH Username", "root");
@@ -434,7 +457,7 @@ public class MainActivity extends Activity {
         sv.addView(layout);
 
         new AlertDialog.Builder(this)
-                .setTitle("Add Local SSH Tunnel")
+                .setTitle("Add SSH Host + Local Tunnel")
                 .setView(sv)
                 .setPositiveButton("Save", new DialogInterface.OnClickListener() {
                     @Override
@@ -453,18 +476,56 @@ public class MainActivity extends Activity {
 
                             TunnelModels.TunnelConfig t = new TunnelModels.TunnelConfig();
                             t.id = UUID.randomUUID().toString();
-                            t.name = p.name.isEmpty() ? "Tunnel" : p.name;
+                            t.name = (p.name.isEmpty() ? p.host : p.name) + " Tunnel";
                             t.tunnelType = "local";
                             t.bindHost = "127.0.0.1";
                             t.bindPort = Integer.parseInt(edLocalPort.getText().toString().trim());
                             t.remoteHost = edRemoteHost.getText().toString().trim();
                             t.remotePort = Integer.parseInt(edRemotePort.getText().toString().trim());
-                            t.autoStart = false;
+                            t.autoStart = true;
 
                             p.tunnels.add(t);
                             profiles.add(p);
                             saveCurrentProfilesAsVault();
-                            rebuildTunnelItems();
+                            rebuildRows();
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "Invalid input: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showAddTunnelToHostDialog(final TunnelModels.HostProfile host) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(16), dp(12), dp(16), dp(8));
+
+        final EditText edName = addField(layout, "Tunnel Name", "MySQL");
+        final EditText edLocalPort = addField(layout, "Local Bind Port", "3306");
+        final EditText edRemoteHost = addField(layout, "Target Remote Host", "127.0.0.1");
+        final EditText edRemotePort = addField(layout, "Target Remote Port", "3306");
+
+        new AlertDialog.Builder(this)
+                .setTitle("Add Tunnel to " + host.name)
+                .setView(layout)
+                .setPositiveButton("Add", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            TunnelModels.TunnelConfig t = new TunnelModels.TunnelConfig();
+                            t.id = UUID.randomUUID().toString();
+                            t.name = edName.getText().toString().trim();
+                            t.tunnelType = "local";
+                            t.bindHost = "127.0.0.1";
+                            t.bindPort = Integer.parseInt(edLocalPort.getText().toString().trim());
+                            t.remoteHost = edRemoteHost.getText().toString().trim();
+                            t.remotePort = Integer.parseInt(edRemotePort.getText().toString().trim());
+                            t.autoStart = true;
+                            host.tunnels.add(t);
+                            saveCurrentProfilesAsVault();
+                            rebuildRows();
                         } catch (Exception e) {
                             Toast.makeText(MainActivity.this, "Invalid input: " + e.getMessage(), Toast.LENGTH_LONG).show();
                         }
@@ -510,15 +571,32 @@ public class MainActivity extends Activity {
         return bos.toByteArray();
     }
 
-    private class TunnelAdapter extends BaseAdapter {
+    private void applyStatusColor(TextView tv, TunnelService.ConnState st, String stoppedLabel) {
+        String label = (st.status == TunnelService.Status.STOPPED) ? stoppedLabel : st.status.name();
+        if (st.message != null && !st.message.isEmpty() && st.status == TunnelService.Status.ERROR) {
+            label += ": " + st.message;
+        }
+        tv.setText(label);
+        if (st.status == TunnelService.Status.LIVE) {
+            tv.setTextColor(Color.parseColor("#34D399"));
+        } else if (st.status == TunnelService.Status.CONNECTING) {
+            tv.setTextColor(Color.parseColor("#FBBF24"));
+        } else if (st.status == TunnelService.Status.ERROR) {
+            tv.setTextColor(Color.parseColor("#F87171"));
+        } else {
+            tv.setTextColor(Color.parseColor("#6B7280"));
+        }
+    }
+
+    private class RowAdapter extends BaseAdapter {
         @Override
         public int getCount() {
-            return tunnelItems.size();
+            return rows.size();
         }
 
         @Override
-        public TunnelModels.TunnelItem getItem(int position) {
-            return tunnelItems.get(position);
+        public ListRow getItem(int position) {
+            return rows.get(position);
         }
 
         @Override
@@ -528,52 +606,111 @@ public class MainActivity extends Activity {
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            final TunnelModels.TunnelItem item = getItem(position);
-            final String key = item.key();
-            TunnelService.TunnelState st = (bound && tunnelService != null)
-                    ? tunnelService.getState(key)
-                    : new TunnelService.TunnelState();
+            final ListRow row = getItem(position);
+            if (row.isHost) {
+                return buildHostView(row.profile);
+            }
+            return buildTunnelView(row.profile, row.tunnel);
+        }
+
+        private View buildHostView(final TunnelModels.HostProfile p) {
+            TunnelService.ConnState st = (bound && tunnelService != null)
+                    ? tunnelService.getHostState(p.id)
+                    : new TunnelService.ConnState();
 
             LinearLayout card = new LinearLayout(MainActivity.this);
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackgroundColor(Color.parseColor("#1B1F29"));
+            card.setBackgroundColor(Color.parseColor("#1E2433"));
             card.setPadding(dp(12), dp(10), dp(12), dp(10));
 
             LinearLayout info = new LinearLayout(MainActivity.this);
             info.setOrientation(LinearLayout.VERTICAL);
 
             TextView tvTitle = new TextView(MainActivity.this);
-            tvTitle.setText(item.tunnel.name + "  (" + item.profile.name + ")");
-            tvTitle.setTextColor(Color.parseColor("#F9FAFB"));
+            tvTitle.setText("HOST: " + p.name + "  [" + p.folder + "]");
+            tvTitle.setTextColor(Color.parseColor("#FFFFFF"));
             tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             tvTitle.setTypeface(null, Typeface.BOLD);
             info.addView(tvTitle);
 
             TextView tvHost = new TextView(MainActivity.this);
-            tvHost.setText(item.profile.username + "@" + item.profile.host + ":" + item.profile.port
-                    + "   |   " + item.tunnel.summary());
-            tvHost.setTextColor(Color.parseColor("#9CA3AF"));
+            tvHost.setText(p.username + "@" + p.host + ":" + p.port + "  (" + p.tunnels.size() + " tunnel)");
+            tvHost.setTextColor(Color.parseColor("#93C5FD"));
             tvHost.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             info.addView(tvHost);
 
             TextView tvStatus = new TextView(MainActivity.this);
-            String statusLabel = st.status.name();
-            if (st.message != null && !st.message.isEmpty() && st.status == TunnelService.Status.ERROR) {
-                statusLabel += ": " + st.message;
-            }
-            tvStatus.setText(statusLabel);
             tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             tvStatus.setTypeface(null, Typeface.BOLD);
-            if (st.status == TunnelService.Status.LIVE) {
-                tvStatus.setTextColor(Color.parseColor("#34D399"));
-            } else if (st.status == TunnelService.Status.CONNECTING) {
-                tvStatus.setTextColor(Color.parseColor("#FBBF24"));
-            } else if (st.status == TunnelService.Status.ERROR) {
-                tvStatus.setTextColor(Color.parseColor("#F87171"));
-            } else {
-                tvStatus.setTextColor(Color.parseColor("#6B7280"));
-            }
+            applyStatusColor(tvStatus, st, "DISCONNECTED");
+            info.addView(tvStatus);
+
+            card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button btnAddT = makeButton("+ Tunnel", "#374151");
+            btnAddT.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showAddTunnelToHostDialog(p);
+                }
+            });
+            card.addView(btnAddT);
+
+            View sp = new View(MainActivity.this);
+            card.addView(sp, new LinearLayout.LayoutParams(dp(6), 1));
+
+            boolean active = st.status == TunnelService.Status.LIVE || st.status == TunnelService.Status.CONNECTING;
+            Button btnConn = makeButton(active ? "Disconnect" : "Connect", active ? "#B91C1C" : "#2563EB");
+            btnConn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (!bound || tunnelService == null) return;
+                    TunnelService.ConnState cur = tunnelService.getHostState(p.id);
+                    if (cur.status == TunnelService.Status.LIVE || cur.status == TunnelService.Status.CONNECTING) {
+                        tunnelService.disconnectHost(p);
+                    } else {
+                        tunnelService.connectHost(p, true);
+                    }
+                    refreshUi();
+                }
+            });
+            card.addView(btnConn);
+            return card;
+        }
+
+        private View buildTunnelView(final TunnelModels.HostProfile p, final TunnelModels.TunnelConfig t) {
+            final String key = new TunnelModels.TunnelItem(p, t).key();
+            TunnelService.ConnState st = (bound && tunnelService != null)
+                    ? tunnelService.getTunnelState(key)
+                    : new TunnelService.ConnState();
+
+            LinearLayout card = new LinearLayout(MainActivity.this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackgroundColor(Color.parseColor("#161A22"));
+            card.setPadding(dp(26), dp(8), dp(12), dp(8));
+
+            LinearLayout info = new LinearLayout(MainActivity.this);
+            info.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvTitle = new TextView(MainActivity.this);
+            tvTitle.setText("↳ " + t.name);
+            tvTitle.setTextColor(Color.parseColor("#E5E7EB"));
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tvTitle.setTypeface(null, Typeface.BOLD);
+            info.addView(tvTitle);
+
+            TextView tvRule = new TextView(MainActivity.this);
+            tvRule.setText(t.summary());
+            tvRule.setTextColor(Color.parseColor("#9CA3AF"));
+            tvRule.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            info.addView(tvRule);
+
+            TextView tvStatus = new TextView(MainActivity.this);
+            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tvStatus.setTypeface(null, Typeface.BOLD);
+            applyStatusColor(tvStatus, st, "STOPPED");
             info.addView(tvStatus);
 
             card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -584,17 +721,16 @@ public class MainActivity extends Activity {
                 @Override
                 public void onClick(View v) {
                     if (!bound || tunnelService == null) return;
-                    TunnelService.TunnelState cur = tunnelService.getState(key);
+                    TunnelService.ConnState cur = tunnelService.getTunnelState(key);
                     if (cur.status == TunnelService.Status.LIVE || cur.status == TunnelService.Status.CONNECTING) {
-                        tunnelService.stopTunnel(key);
+                        tunnelService.stopTunnel(p, t);
                     } else {
-                        tunnelService.startTunnel(item.profile, item.tunnel);
+                        tunnelService.startTunnel(p, t);
                     }
                     refreshUi();
                 }
             });
             card.addView(btnAction);
-
             return card;
         }
     }

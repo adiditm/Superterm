@@ -35,7 +35,7 @@ public class TunnelService extends Service {
         ERROR
     }
 
-    public static class TunnelState {
+    public static class ConnState {
         public volatile Status status = Status.STOPPED;
         public volatile String message = "";
         public volatile Session session;
@@ -51,7 +51,8 @@ public class TunnelService extends Service {
     private static final int MAX_LOGS = 200;
 
     private final IBinder binder = new LocalBinder();
-    private final Map<String, TunnelState> states = new ConcurrentHashMap<>();
+    private final Map<String, ConnState> hostStates = new ConcurrentHashMap<>();
+    private final Map<String, ConnState> tunnelStates = new ConcurrentHashMap<>();
     private final List<String> logs = Collections.synchronizedList(new ArrayList<String>());
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private volatile Listener listener;
@@ -75,7 +76,7 @@ public class TunnelService extends Service {
 
     @Override
     public void onDestroy() {
-        stopAllTunnels();
+        stopAll();
         executor.shutdownNow();
         super.onDestroy();
     }
@@ -84,14 +85,27 @@ public class TunnelService extends Service {
         this.listener = l;
     }
 
-    public TunnelState getState(String key) {
-        TunnelState st = states.get(key);
-        return st != null ? st : new TunnelState();
+    public ConnState getHostState(String profileId) {
+        ConnState st = hostStates.get(profileId);
+        return st != null ? st : new ConnState();
     }
 
-    public int getLiveCount() {
+    public ConnState getTunnelState(String key) {
+        ConnState st = tunnelStates.get(key);
+        return st != null ? st : new ConnState();
+    }
+
+    public int getLiveTunnelCount() {
         int count = 0;
-        for (TunnelState st : states.values()) {
+        for (ConnState st : tunnelStates.values()) {
+            if (st.status == Status.LIVE) count++;
+        }
+        return count;
+    }
+
+    public int getLiveHostCount() {
+        int count = 0;
+        for (ConnState st : hostStates.values()) {
             if (st.status == Status.LIVE) count++;
         }
         return count;
@@ -127,20 +141,41 @@ public class TunnelService extends Service {
         }
     }
 
+    public void connectHost(final TunnelModels.HostProfile profile, final boolean startAutoTunnels) {
+        connectHostInternal(profile, startAutoTunnels, null);
+    }
+
     public void startTunnel(final TunnelModels.HostProfile profile, final TunnelModels.TunnelConfig tunnel) {
-        final String key = new TunnelModels.TunnelItem(profile, tunnel).key();
-        TunnelState existing = states.get(key);
+        ConnState hst = hostStates.get(profile.id);
+        if (hst != null && hst.status == Status.LIVE && hst.session != null && hst.session.isConnected()) {
+            executor.submit(new Runnable() {
+                @Override
+                public void run() {
+                    activateTunnelOnSession(profile, tunnel, hst.session);
+                }
+            });
+            return;
+        }
+        // Connect host first, then start this tunnel
+        connectHostInternal(profile, false, tunnel);
+    }
+
+    private void connectHostInternal(
+            final TunnelModels.HostProfile profile,
+            final boolean startAutoTunnels,
+            final TunnelModels.TunnelConfig singleTunnelAfterConnect) {
+
+        ConnState existing = hostStates.get(profile.id);
         if (existing != null && (existing.status == Status.CONNECTING || existing.status == Status.LIVE)) {
             return;
         }
 
-        final TunnelState state = new TunnelState();
-        state.status = Status.CONNECTING;
-        state.message = "Connecting...";
-        state.stopRequested = false;
-        states.put(key, state);
+        final ConnState hState = new ConnState();
+        hState.status = Status.CONNECTING;
+        hState.message = "Connecting...";
+        hState.stopRequested = false;
+        hostStates.put(profile.id, hState);
 
-        // Ensure service is started in foreground so KitKat keeps tunnels alive
         startService(new Intent(this, TunnelService.class));
         updateNotification();
         notifyListener();
@@ -150,7 +185,7 @@ public class TunnelService extends Service {
             public void run() {
                 Session session = null;
                 try {
-                    log("Starting [" + tunnel.name + "] via " + profile.username + "@" + profile.host + ":" + profile.port);
+                    log("Connecting to " + profile.name + " (" + profile.username + "@" + profile.host + ":" + profile.port + ")");
                     JSch jsch = new JSch();
 
                     if ("private_key".equalsIgnoreCase(profile.authType)
@@ -182,53 +217,52 @@ public class TunnelService extends Service {
                     session.setServerAliveCountMax(4);
                     session.connect(15000);
 
-                    if (state.stopRequested) {
+                    if (hState.stopRequested) {
                         session.disconnect();
-                        state.status = Status.STOPPED;
-                        state.message = "Stopped";
+                        hState.status = Status.STOPPED;
+                        hState.message = "Disconnected";
                         notifyListener();
                         return;
                     }
 
-                    String bindHost = (tunnel.bindHost == null || tunnel.bindHost.isEmpty()) ? "127.0.0.1" : tunnel.bindHost;
-                    String remoteHost = (tunnel.remoteHost == null || tunnel.remoteHost.isEmpty()) ? "127.0.0.1" : tunnel.remoteHost;
-
-                    if ("remote".equalsIgnoreCase(tunnel.tunnelType)) {
-                        session.setPortForwardingR(bindHost, tunnel.bindPort, remoteHost, tunnel.remotePort);
-                    } else if ("dynamic".equalsIgnoreCase(tunnel.tunnelType)) {
-                        throw new UnsupportedOperationException("Dynamic SOCKS not supported in KitKat JSch mode; use local/remote forwarding.");
-                    } else {
-                        session.setPortForwardingL(bindHost, tunnel.bindPort, remoteHost, tunnel.remotePort);
-                    }
-
-                    state.session = session;
-                    state.status = Status.LIVE;
-                    state.message = tunnel.summary();
-                    log("LIVE [" + tunnel.name + "] " + tunnel.summary());
+                    hState.session = session;
+                    hState.status = Status.LIVE;
+                    hState.message = "Connected";
+                    log("CONNECTED [" + profile.name + "]");
                     updateNotification();
                     notifyListener();
 
-                    while (!state.stopRequested && session.isConnected()) {
+                    if (singleTunnelAfterConnect != null) {
+                        activateTunnelOnSession(profile, singleTunnelAfterConnect, session);
+                    } else if (startAutoTunnels) {
+                        for (TunnelModels.TunnelConfig t : profile.tunnels) {
+                            if (t.autoStart) {
+                                activateTunnelOnSession(profile, t, session);
+                            }
+                        }
+                    }
+
+                    while (!hState.stopRequested && session.isConnected()) {
                         Thread.sleep(1000);
                     }
 
-                    if (!state.stopRequested) {
-                        state.status = Status.ERROR;
-                        state.message = "Disconnected";
-                        log("Disconnected [" + tunnel.name + "]");
+                    if (!hState.stopRequested) {
+                        hState.status = Status.ERROR;
+                        hState.message = "Disconnected";
+                        log("Disconnected [" + profile.name + "]");
                     } else {
-                        state.status = Status.STOPPED;
-                        state.message = "Stopped";
-                        log("Stopped [" + tunnel.name + "]");
+                        hState.status = Status.STOPPED;
+                        hState.message = "Disconnected";
+                        log("Disconnected [" + profile.name + "]");
                     }
                 } catch (Exception e) {
-                    if (!state.stopRequested) {
-                        state.status = Status.ERROR;
-                        state.message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                        log("ERROR [" + tunnel.name + "]: " + state.message);
+                    if (!hState.stopRequested) {
+                        hState.status = Status.ERROR;
+                        hState.message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                        log("ERROR [" + profile.name + "]: " + hState.message);
                     } else {
-                        state.status = Status.STOPPED;
-                        state.message = "Stopped";
+                        hState.status = Status.STOPPED;
+                        hState.message = "Disconnected";
                     }
                 } finally {
                     if (session != null && session.isConnected()) {
@@ -237,7 +271,8 @@ public class TunnelService extends Service {
                         } catch (Exception ignored) {
                         }
                     }
-                    state.session = null;
+                    hState.session = null;
+                    markHostTunnelsStopped(profile);
                     updateNotification();
                     notifyListener();
                 }
@@ -245,40 +280,141 @@ public class TunnelService extends Service {
         });
     }
 
-    public void stopTunnel(String key) {
-        TunnelState state = states.get(key);
-        if (state == null) return;
-        state.stopRequested = true;
-        Session s = state.session;
-        if (s != null) {
-            executor.submit(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        s.disconnect();
-                    } catch (Exception ignored) {
-                    }
-                }
-            });
+    private void activateTunnelOnSession(
+            TunnelModels.HostProfile profile,
+            TunnelModels.TunnelConfig tunnel,
+            Session session) {
+        String key = new TunnelModels.TunnelItem(profile, tunnel).key();
+        ConnState tState = new ConnState();
+        tState.status = Status.CONNECTING;
+        tState.session = session;
+        tunnelStates.put(key, tState);
+        notifyListener();
+
+        try {
+            String bindHost = (tunnel.bindHost == null || tunnel.bindHost.isEmpty()) ? "127.0.0.1" : tunnel.bindHost;
+            String remoteHost = (tunnel.remoteHost == null || tunnel.remoteHost.isEmpty()) ? "127.0.0.1" : tunnel.remoteHost;
+
+            if ("remote".equalsIgnoreCase(tunnel.tunnelType)) {
+                session.setPortForwardingR(bindHost, tunnel.bindPort, remoteHost, tunnel.remotePort);
+            } else if ("dynamic".equalsIgnoreCase(tunnel.tunnelType)) {
+                throw new UnsupportedOperationException("Dynamic SOCKS not supported in KitKat JSch mode.");
+            } else {
+                session.setPortForwardingL(bindHost, tunnel.bindPort, remoteHost, tunnel.remotePort);
+            }
+
+            tState.status = Status.LIVE;
+            tState.message = tunnel.summary();
+            log("TUNNEL LIVE [" + tunnel.name + "] " + tunnel.summary());
+        } catch (Exception e) {
+            tState.status = Status.ERROR;
+            tState.message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            log("TUNNEL ERROR [" + tunnel.name + "]: " + tState.message);
         }
-        state.status = Status.STOPPED;
-        state.message = "Stopped";
         updateNotification();
         notifyListener();
     }
 
-    public void stopAllTunnels() {
-        for (String key : states.keySet()) {
-            stopTunnel(key);
+    public void stopTunnel(final TunnelModels.HostProfile profile, final TunnelModels.TunnelConfig tunnel) {
+        final String key = new TunnelModels.TunnelItem(profile, tunnel).key();
+        final ConnState tState = tunnelStates.get(key);
+        if (tState == null) return;
+        final Session s = tState.session;
+        tState.status = Status.STOPPED;
+        tState.message = "Stopped";
+        tState.session = null;
+        updateNotification();
+        notifyListener();
+
+        if (s != null && s.isConnected()) {
+            executor.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String bindHost = (tunnel.bindHost == null || tunnel.bindHost.isEmpty()) ? "127.0.0.1" : tunnel.bindHost;
+                        if ("remote".equalsIgnoreCase(tunnel.tunnelType)) {
+                            s.delPortForwardingR(bindHost, tunnel.bindPort);
+                        } else {
+                            s.delPortForwardingL(bindHost, tunnel.bindPort);
+                        }
+                        log("TUNNEL STOPPED [" + tunnel.name + "]");
+                    } catch (Exception e) {
+                        log("WARN stop tunnel [" + tunnel.name + "]: " + e.getMessage());
+                    }
+                }
+            });
+        }
+    }
+
+    public void disconnectHost(TunnelModels.HostProfile profile) {
+        ConnState hState = hostStates.get(profile.id);
+        if (hState != null) {
+            hState.stopRequested = true;
+            final Session s = hState.session;
+            if (s != null) {
+                executor.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            s.disconnect();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            }
+            hState.status = Status.STOPPED;
+            hState.message = "Disconnected";
+        }
+        markHostTunnelsStopped(profile);
+        updateNotification();
+        notifyListener();
+    }
+
+    private void markHostTunnelsStopped(TunnelModels.HostProfile profile) {
+        for (TunnelModels.TunnelConfig t : profile.tunnels) {
+            String key = new TunnelModels.TunnelItem(profile, t).key();
+            ConnState ts = tunnelStates.get(key);
+            if (ts != null) {
+                ts.status = Status.STOPPED;
+                ts.message = "Stopped";
+                ts.session = null;
+            }
+        }
+    }
+
+    public void stopAll() {
+        for (ConnState hs : hostStates.values()) {
+            hs.stopRequested = true;
+            final Session s = hs.session;
+            if (s != null) {
+                executor.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            s.disconnect();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            }
+            hs.status = Status.STOPPED;
+            hs.message = "Disconnected";
+        }
+        for (ConnState ts : tunnelStates.values()) {
+            ts.status = Status.STOPPED;
+            ts.message = "Stopped";
+            ts.session = null;
         }
         stopForeground(true);
+        notifyListener();
     }
 
     @SuppressWarnings("deprecation")
     private void updateNotification() {
-        int live = getLiveCount();
-        String text = live > 0
-                ? live + " SSH tunnel(s) active"
+        int liveHosts = getLiveHostCount();
+        int liveTunnels = getLiveTunnelCount();
+        String text = (liveHosts > 0 || liveTunnels > 0)
+                ? liveHosts + " host(s), " + liveTunnels + " tunnel(s) live"
                 : "Superterm Tunnel ready";
 
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -300,10 +436,10 @@ public class TunnelService extends Service {
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_menu_share)
                 .setContentIntent(pi)
-                .setOngoing(live > 0)
+                .setOngoing(liveHosts > 0 || liveTunnels > 0)
                 .build();
 
-        if (live > 0) {
+        if (liveHosts > 0 || liveTunnels > 0) {
             startForeground(NOTIF_ID, notif);
         } else {
             stopForeground(false);
