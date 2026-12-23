@@ -136,25 +136,29 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#111318"));
-        int pad = dp(12);
+        int pad = dp(BuildConfig.PHONE_UI ? 6 : 12);
         root.setPadding(pad, pad, pad, pad);
 
         // Header bar
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, 0, 0, dp(8));
+        header.setPadding(0, 0, 0, dp(BuildConfig.PHONE_UI ? 4 : 8));
 
         statusHeaderView = new TextView(this);
-        statusHeaderView.setText("Superterm Tunnel — 0 live");
+        statusHeaderView.setText(BuildConfig.PHONE_UI ? "0 live" : "Superterm Tunnel — 0 live");
         statusHeaderView.setTextColor(Color.parseColor("#F3F4F6"));
-        statusHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        statusHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 13 : 21);
         statusHeaderView.setTypeface(null, Typeface.BOLD);
+        if (BuildConfig.PHONE_UI) {
+            statusHeaderView.setSingleLine(true);
+            statusHeaderView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         header.addView(statusHeaderView, titleLp);
 
-        Button btnImport = makeButton("Import .stvault", "#4F46E5");
+        Button btnImport = makeButton(BuildConfig.PHONE_UI ? "Import" : "Import .stvault", "#4F46E5");
         btnImport.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -178,7 +182,7 @@ public class MainActivity extends Activity {
         View sp2 = new View(this);
         header.addView(sp2, new LinearLayout.LayoutParams(dp(6), 1));
 
-        Button btnStopAll = makeButton("Stop All", "#7F1D1D");
+        Button btnStopAll = makeButton(BuildConfig.PHONE_UI ? "Stop" : "Stop All", "#7F1D1D");
         btnStopAll.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -195,7 +199,7 @@ public class MainActivity extends Activity {
         // Mode switcher: Tunnels | Terminal | SQL Client
         LinearLayout modeBar = new LinearLayout(this);
         modeBar.setOrientation(LinearLayout.HORIZONTAL);
-        modeBar.setPadding(0, 0, 0, dp(8));
+        modeBar.setPadding(0, 0, 0, dp(BuildConfig.PHONE_UI ? 4 : 8));
 
         btnModeTunnels = makeButton("SSH Tunnels", "#2563EB");
         btnModeTunnels.setOnClickListener(new View.OnClickListener() {
@@ -254,12 +258,12 @@ public class MainActivity extends Activity {
         TextView logTitle = new TextView(this);
         logTitle.setText("Logs");
         logTitle.setTextColor(Color.parseColor("#9CA3AF"));
-        logTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        logTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 12 : 15);
         logTitle.setTypeface(null, Typeface.BOLD);
         logHeader.addView(logTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button btnClearLogs = makeButton("Clear", "#1F2937");
-        btnClearLogs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        btnClearLogs.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 12 : 14);
         btnClearLogs.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -278,7 +282,7 @@ public class MainActivity extends Activity {
 
         logView = new TextView(this);
         logView.setTextColor(Color.parseColor("#D1D5DB"));
-        logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        logView.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 11 : 14);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setText("Ready. Tap 'Import .stvault' to load hosts & tunnels from Superterm.");
         logScrollView.addView(logView);
@@ -417,8 +421,17 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(Color.parseColor(bgHex));
-        b.setPadding(dp(12), dp(9), dp(12), dp(9));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        if (BuildConfig.PHONE_UI) {
+            b.setPadding(dp(8), 0, dp(8), 0);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            b.setMinWidth(dp(40));
+            b.setMinimumWidth(dp(40));
+            b.setMinHeight(dp(34));
+            b.setMinimumHeight(dp(34));
+        } else {
+            b.setPadding(dp(12), dp(9), dp(12), dp(9));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        }
         return b;
     }
 
@@ -444,7 +457,9 @@ public class MainActivity extends Activity {
     private void refreshUi() {
         int liveHosts = (bound && tunnelService != null) ? tunnelService.getLiveHostCount() : 0;
         int liveTunnels = (bound && tunnelService != null) ? tunnelService.getLiveTunnelCount() : 0;
-        statusHeaderView.setText("Superterm — " + liveHosts + " host(s), " + liveTunnels + " tunnel(s) live");
+        statusHeaderView.setText(BuildConfig.PHONE_UI
+                ? (liveTunnels + " tunnel live \u00b7 " + liveHosts + " host")
+                : "Superterm — " + liveHosts + " host(s), " + liveTunnels + " tunnel(s) live");
         adapter.notifyDataSetChanged();
         if (sqlClientView != null) {
             sqlClientView.onConnectionsReloaded();
@@ -829,7 +844,7 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setBackgroundColor(Color.parseColor("#1E2433"));
-            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setPadding(dp(BuildConfig.PHONE_UI ? 8 : 12), dp(BuildConfig.PHONE_UI ? 6 : 10), dp(BuildConfig.PHONE_UI ? 8 : 12), dp(BuildConfig.PHONE_UI ? 6 : 10));
 
             LinearLayout info = new LinearLayout(MainActivity.this);
             info.setOrientation(LinearLayout.VERTICAL);
@@ -850,18 +865,18 @@ public class MainActivity extends Activity {
             String arrow = p.tunnels.isEmpty() ? "• " : (isExpanded ? "▼ " : "▶ ");
             tvTitle.setText(arrow + "HOST: " + p.name + "  [" + p.folder + "]");
             tvTitle.setTextColor(Color.parseColor("#FFFFFF"));
-            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 13 : 19);
             tvTitle.setTypeface(null, Typeface.BOLD);
             info.addView(tvTitle);
 
             TextView tvHost = new TextView(MainActivity.this);
             tvHost.setText(p.username + "@" + p.host + ":" + p.port + "  (" + p.tunnels.size() + " tunnel)");
             tvHost.setTextColor(Color.parseColor("#93C5FD"));
-            tvHost.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            tvHost.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 11 : 15);
             info.addView(tvHost);
 
             TextView tvStatus = new TextView(MainActivity.this);
-            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 11 : 14);
             tvStatus.setTypeface(null, Typeface.BOLD);
             applyStatusColor(tvStatus, st, "DISCONNECTED");
             info.addView(tvStatus);
@@ -909,7 +924,7 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setBackgroundColor(Color.parseColor("#161A22"));
-            card.setPadding(dp(26), dp(8), dp(12), dp(8));
+            card.setPadding(dp(BuildConfig.PHONE_UI ? 16 : 26), dp(BuildConfig.PHONE_UI ? 5 : 8), dp(BuildConfig.PHONE_UI ? 8 : 12), dp(BuildConfig.PHONE_UI ? 5 : 8));
 
             LinearLayout info = new LinearLayout(MainActivity.this);
             info.setOrientation(LinearLayout.VERTICAL);
@@ -917,18 +932,18 @@ public class MainActivity extends Activity {
             TextView tvTitle = new TextView(MainActivity.this);
             tvTitle.setText("↳ " + t.name);
             tvTitle.setTextColor(Color.parseColor("#E5E7EB"));
-            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 13 : 18);
             tvTitle.setTypeface(null, Typeface.BOLD);
             info.addView(tvTitle);
 
             TextView tvRule = new TextView(MainActivity.this);
             tvRule.setText(t.summary());
             tvRule.setTextColor(Color.parseColor("#9CA3AF"));
-            tvRule.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            tvRule.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 11 : 15);
             info.addView(tvRule);
 
             TextView tvStatus = new TextView(MainActivity.this);
-            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 11 : 14);
             tvStatus.setTypeface(null, Typeface.BOLD);
             applyStatusColor(tvStatus, st, "STOPPED");
             info.addView(tvStatus);

@@ -15,17 +15,23 @@ android {
         multiDexEnabled true
     }
 
+    buildFeatures {
+        buildConfig true
+    }
+
     flavorDimensions "api"
     productFlavors {
         kitkat {
             dimension "api"
             minSdk 19
             targetSdk 28
+            buildConfigField "boolean", "PHONE_UI", "false"
         }
         android5plus {
             dimension "api"
             minSdk 21
             targetSdk 28
+            buildConfigField "boolean", "PHONE_UI", "true"
         }
     }
 

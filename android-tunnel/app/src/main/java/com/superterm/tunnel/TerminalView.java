@@ -170,8 +170,17 @@ public class TerminalView extends LinearLayout {
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(Color.parseColor(bgHex));
-        b.setPadding(dp(10), dp(6), dp(10), dp(6));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        if (BuildConfig.PHONE_UI) {
+            b.setPadding(dp(8), 0, dp(8), 0);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            b.setMinWidth(dp(40));
+            b.setMinimumWidth(dp(40));
+            b.setMinHeight(dp(36));
+            b.setMinimumHeight(dp(36));
+        } else {
+            b.setPadding(dp(10), dp(6), dp(10), dp(6));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        }
         b.setFocusable(false);
         b.setFocusableInTouchMode(false);
         return b;
@@ -193,7 +202,7 @@ public class TerminalView extends LinearLayout {
         // 1. Terminal Tabs Bar
         HorizontalScrollView tabScroll = new HorizontalScrollView(ctx);
         tabScroll.setHorizontalScrollBarEnabled(false);
-        tabScroll.setPadding(0, 0, 0, dp(6));
+        tabScroll.setPadding(0, 0, 0, dp(BuildConfig.PHONE_UI ? 2 : 6));
         tabBar = new LinearLayout(ctx);
         tabBar.setOrientation(HORIZONTAL);
         tabBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -207,19 +216,30 @@ public class TerminalView extends LinearLayout {
         // 3. Quick Keys Bar (Ctrl+C/D/Z, Tab, Esc, Arrows, F1-F10 for mc, Paste, Copy, Clear)
         HorizontalScrollView keyScroll = new HorizontalScrollView(ctx);
         keyScroll.setHorizontalScrollBarEnabled(false);
-        keyScroll.setPadding(0, dp(6), 0, dp(2));
+        keyScroll.setPadding(0, dp(BuildConfig.PHONE_UI ? 2 : 6), 0, dp(2));
         LinearLayout keyBar = new LinearLayout(ctx);
         keyBar.setOrientation(HORIZONTAL);
 
-        addKeyBtn(keyBar, "Ctrl+C", new byte[]{3});
-        addKeyBtn(keyBar, "Ctrl+D", new byte[]{4});
-        addKeyBtn(keyBar, "Ctrl+Z", new byte[]{26});
-        addKeyBtn(keyBar, "Tab", new byte[]{9});
-        addKeyBtn(keyBar, "Esc", new byte[]{27});
+        if (BuildConfig.PHONE_UI) {
+            // Phone: most-used keys first, rarely used (Ctrl+D/Z, F-keys) pushed to the right
+            addKeyBtn(keyBar, "Esc", new byte[]{27});
+            addKeyBtn(keyBar, "Tab", new byte[]{9});
+            addKeyBtn(keyBar, "Ctrl+C", new byte[]{3});
+        } else {
+            addKeyBtn(keyBar, "Ctrl+C", new byte[]{3});
+            addKeyBtn(keyBar, "Ctrl+D", new byte[]{4});
+            addKeyBtn(keyBar, "Ctrl+Z", new byte[]{26});
+            addKeyBtn(keyBar, "Tab", new byte[]{9});
+            addKeyBtn(keyBar, "Esc", new byte[]{27});
+        }
         addArrowBtn(keyBar, "↑", 'A');
         addArrowBtn(keyBar, "↓", 'B');
         addArrowBtn(keyBar, "←", 'D');
         addArrowBtn(keyBar, "→", 'C');
+        if (BuildConfig.PHONE_UI) {
+            addKeyBtn(keyBar, "Ctrl+D", new byte[]{4});
+            addKeyBtn(keyBar, "Ctrl+Z", new byte[]{26});
+        }
         addKeyBtn(keyBar, "F1", new byte[]{27, 'O', 'P'});
         addKeyBtn(keyBar, "F2", new byte[]{27, 'O', 'Q'});
         addKeyBtn(keyBar, "F3", new byte[]{27, 'O', 'R'});
@@ -465,7 +485,7 @@ public class TerminalView extends LinearLayout {
 
             textPaint.setTypeface(Typeface.MONOSPACE);
             textPaint.setTextSize(TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_SP, 15, getResources().getDisplayMetrics()));
+                    TypedValue.COMPLEX_UNIT_SP, BuildConfig.PHONE_UI ? 11 : 15, getResources().getDisplayMetrics()));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             charW = textPaint.measureText("M");
             lineH = (float) Math.ceil(fm.descent - fm.ascent + fm.leading);

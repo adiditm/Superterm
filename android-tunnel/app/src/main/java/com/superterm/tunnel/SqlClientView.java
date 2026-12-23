@@ -150,8 +150,17 @@ public class SqlClientView extends LinearLayout {
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(Color.parseColor(bgHex));
-        b.setPadding(dp(11), dp(7), dp(11), dp(7));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        if (BuildConfig.PHONE_UI) {
+            b.setPadding(dp(8), 0, dp(8), 0);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            b.setMinWidth(dp(40));
+            b.setMinimumWidth(dp(40));
+            b.setMinHeight(dp(34));
+            b.setMinimumHeight(dp(34));
+        } else {
+            b.setPadding(dp(11), dp(7), dp(11), dp(7));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        }
         return b;
     }
 
@@ -192,6 +201,11 @@ public class SqlClientView extends LinearLayout {
         });
         toolbar.addView(connSpinner, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Phone: row 1 = spinner + Execute, row 2 = DB management buttons (scrollable)
+        final boolean phone = BuildConfig.PHONE_UI;
+        final LinearLayout dbBar = phone ? new LinearLayout(ctx) : null;
+        final LinearLayout dbTarget = phone ? dbBar : toolbar;
+
         View sp1 = new View(ctx);
         toolbar.addView(sp1, new LayoutParams(dp(6), 1));
 
@@ -202,10 +216,10 @@ public class SqlClientView extends LinearLayout {
                 showAddConnectionDialog();
             }
         });
-        toolbar.addView(btnAddDb);
+        dbTarget.addView(btnAddDb);
 
         View spEdit = new View(ctx);
-        toolbar.addView(spEdit, new LayoutParams(dp(4), 1));
+        dbTarget.addView(spEdit, new LayoutParams(dp(4), 1));
 
         Button btnEditDb = makeButton("Edit", "#374151");
         btnEditDb.setOnClickListener(new OnClickListener() {
@@ -214,10 +228,10 @@ public class SqlClientView extends LinearLayout {
                 showEditConnectionDialog();
             }
         });
-        toolbar.addView(btnEditDb);
+        dbTarget.addView(btnEditDb);
 
         View spF = new View(ctx);
-        toolbar.addView(spF, new LayoutParams(dp(4), 1));
+        dbTarget.addView(spF, new LayoutParams(dp(4), 1));
 
         btnFilterLive = makeButton("Live", "#2563EB");
         btnFilterLive.setOnClickListener(new OnClickListener() {
@@ -229,10 +243,10 @@ public class SqlClientView extends LinearLayout {
                 refreshSpinner();
             }
         });
-        toolbar.addView(btnFilterLive);
+        dbTarget.addView(btnFilterLive);
 
         View sp2 = new View(ctx);
-        toolbar.addView(sp2, new LayoutParams(dp(4), 1));
+        dbTarget.addView(sp2, new LayoutParams(dp(4), 1));
 
         Button btnDelDb = makeButton("- DB", "#7F1D1D");
         btnDelDb.setOnClickListener(new OnClickListener() {
@@ -241,7 +255,7 @@ public class SqlClientView extends LinearLayout {
                 confirmRemoveConnection();
             }
         });
-        toolbar.addView(btnDelDb);
+        dbTarget.addView(btnDelDb);
 
         View sp3 = new View(ctx);
         toolbar.addView(sp3, new LayoutParams(dp(6), 1));
@@ -255,7 +269,14 @@ public class SqlClientView extends LinearLayout {
         });
         toolbar.addView(btnExec);
 
+        toolbar.setPadding(0, dp(phone ? 2 : 6), 0, dp(phone ? 2 : 6));
         addView(toolbar);
+        if (phone) {
+            HorizontalScrollView dbScroll = new HorizontalScrollView(ctx);
+            dbScroll.setHorizontalScrollBarEnabled(false);
+            dbScroll.addView(dbBar);
+            addView(dbScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         // Scrollable workspace for Editor + Results so soft keyboard never crushes the SQL editor
         ScrollView bodyScroll = new ScrollView(ctx);
@@ -320,7 +341,14 @@ public class SqlClientView extends LinearLayout {
         });
         editBar.addView(btnClearSql);
 
-        body.addView(editBar);
+        if (phone) {
+            HorizontalScrollView editScroll = new HorizontalScrollView(ctx);
+            editScroll.setHorizontalScrollBarEnabled(false);
+            editScroll.addView(editBar);
+            body.addView(editScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            body.addView(editBar);
+        }
 
         // 3. Colored SQL Editor (guaranteed min height + internal scroll + preserves selection on keyboard hide)
         sqlEditor = new SqlEditText(ctx);
@@ -328,15 +356,15 @@ public class SqlClientView extends LinearLayout {
         sqlEditor.setTextColor(Color.parseColor("#E5E7EB"));
         sqlEditor.setHintTextColor(Color.parseColor("#6B7280"));
         sqlEditor.setHint("Write SQL here... (Select text to run selection, or leave unselected to run all)");
-        sqlEditor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        sqlEditor.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 14 : 16);
         sqlEditor.setTypeface(Typeface.MONOSPACE);
         sqlEditor.setGravity(Gravity.TOP | Gravity.START);
         sqlEditor.setPadding(dp(10), dp(10), dp(10), dp(10));
         sqlEditor.setVerticalScrollBarEnabled(true);
         sqlEditor.setSingleLine(false);
-        sqlEditor.setMinLines(5);
-        sqlEditor.setMaxLines(12);
-        sqlEditor.setMinHeight(dp(140));
+        sqlEditor.setMinLines(phone ? 3 : 5);
+        sqlEditor.setMaxLines(phone ? 8 : 12);
+        sqlEditor.setMinHeight(dp(phone ? 84 : 140));
         sqlEditor.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         sqlEditor.setText(currentTab().sqlText);
         SqlSyntaxHighlighter.attach(sqlEditor);
@@ -406,7 +434,7 @@ public class SqlClientView extends LinearLayout {
         resultListView.setDividerHeight(1);
         resultAdapter = new ResultGridAdapter();
         resultListView.setAdapter(resultAdapter);
-        gridWrap.addView(resultListView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+        gridWrap.addView(resultListView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(phone ? 320 : 280)));
 
         hScroll.addView(gridWrap, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(hScroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -566,7 +594,29 @@ public class SqlClientView extends LinearLayout {
                     }
                 }
             }
-            ArrayAdapter<String> ad = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, labels);
+            ArrayAdapter<String> ad = new ArrayAdapter<String>(ctx, android.R.layout.simple_spinner_item, labels) {
+                private View shrink(View v) {
+                    if (BuildConfig.PHONE_UI && v instanceof TextView) {
+                        TextView tv = (TextView) v;
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                        tv.setSingleLine(true);
+                        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        tv.setMinHeight(dp(36));
+                        tv.setGravity(Gravity.CENTER_VERTICAL);
+                    }
+                    return v;
+                }
+
+                @Override
+                public View getView(int position, View convertView, ViewGroup parent) {
+                    return shrink(super.getView(position, convertView, parent));
+                }
+
+                @Override
+                public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                    return shrink(super.getDropDownView(position, convertView, parent));
+                }
+            };
             ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             connSpinner.setAdapter(ad);
 
